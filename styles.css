@@ -60,3 +60,4 @@ input[type=checkbox]{width:auto;margin:0 6px 0 0}.chk{display:flex;align-items:c
 textarea{width:100%;font:inherit;padding:10px;border:1px solid var(--line);border-radius:10px;margin-top:4px}
 .person{gap:6px}.person .p-name{flex:2}.person .p-kg{flex:1;min-width:60px}.month-sel{margin-bottom:8px;font-weight:600}
 .primary-btn{background:var(--green);color:#fff;border:0;border-radius:10px;padding:12px 18px;font-weight:600;display:block;margin:12px auto}
+h3 small{text-transform:none;letter-spacing:0;font-weight:400}
