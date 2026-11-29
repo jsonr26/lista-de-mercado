@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, planWeek } from "./planner.js";
 import { esc, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.2.2";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -59,7 +59,8 @@ class App {
    */
   monthLabel(ym) {
     const [y, m] = ym.split("-").map(Number);
-    return new Date(y, m - 1, 1).toLocaleDateString("es-CO", { month: "long", year: "numeric" });
+    const t = new Date(y, m - 1, 1).toLocaleDateString("es-CO", { month: "long", year: "numeric" });
+    return t.charAt(0).toUpperCase() + t.slice(1);
   }
 
   /**
