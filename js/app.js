@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.7.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -189,7 +189,7 @@ class App {
     document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === this.tab));
     const titles = { list: this.month ? "Lista · " + this.monthLabel(this.month) : "Lista", plan: "Planificar mes", products: "Productos", prices: "Precios", settings: "Ajustes" };
     document.getElementById("title").textContent = titles[this.tab];
-    document.getElementById("scan-btn").hidden = !["list", "products"].includes(this.tab);
+    document.getElementById("scan-btn").hidden = !["list", "products", "prices"].includes(this.tab);
     ({ list: () => this.renderList(), plan: () => this.renderPlan(), products: () => this.renderProducts(), prices: () => this.renderPrices(), settings: () => this.renderSettings() })[this.tab]();
   }
 
@@ -260,7 +260,7 @@ class App {
       && (this.filter === "all" || (this.filter === "pending" && !i.checked) || (this.filter === "flagged" && i.note)));
     const scope = monthItems.filter((i) => this.week === "all" || i.week === this.week);
     const done = scope.filter((i) => i.checked).length;
-    const spent = this.purchases.filter((p) => p.month === this.month).reduce((s, p) => s + p.total, 0);
+    const spent = this.purchases.filter((p) => p.month === this.month && !p.quote).reduce((s, p) => s + p.total, 0);
     let pending = 0;
     for (const i of scope.filter((x) => !x.checked && x.qty)) {
       const h = this.historyOf(i.productId);
@@ -493,7 +493,8 @@ class App {
     const qty0 = item.unit === p.unit && item.qty ? item.qty : "";
     const stores = this.stores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
     const s = this.openSheet(`
-      <h2>${esc(p.name)}</h2>
+      <h2>${item.quote ? "Registrar precio · " : ""}${esc(p.name)}</h2>
+      ${item.quote ? `<p class="sub">Solo guarda el precio para comparar: no entra a la lista ni cuenta como gasto.</p>` : ""}
       <p class="sub">${last ? `Última vez: ${fmtMoney(last.unitPrice)}/${unitLabel(last.unit)} · ${esc(this.storeName(last.storeId))} · ${last.date}` : "Primera compra registrada"}</p>
       ${(() => { const a = this.cheaperAlt(p); return a ? `<p class="tip">💸 ${esc(a.p.name)} está a ${fmtMoney(a.price)}/${unitLabel(a.p.unit)} (${Math.abs(a.pct).toFixed(0)}% menos que ${esc(p.name)}).</p>` : ""; })()}
       ${this.qtyField(p, qty0)}
@@ -503,7 +504,7 @@ class App {
       <input id="b-newstore" placeholder="Nombre de la nueva tienda" hidden>
       <div id="b-loc" class="sub"></div>
       <label>Fecha<input id="b-date" type="date" value="${today()}"></label>
-      <div class="btns"><button class="primary" id="b-save">Guardar compra</button><button id="b-swap">↔ Sustituir</button><button id="b-scan">📷 Código</button><button class="ghost" id="b-remove">Quitar de la lista</button></div>`);
+      <div class="btns"><button class="primary" id="b-save">${item.quote ? "Guardar precio" : "Guardar compra"}</button>${item.quote ? "" : `<button id="b-swap">↔ Sustituir</button>`}<button id="b-scan">📷 Código</button>${item.quote ? "" : `<button class="ghost" id="b-remove">Quitar de la lista</button>`}</div>`);
     const $ = (id) => s.querySelector(id);
     const calc = () => {
       const q = this.readQty(s), t = parseMoney($("#b-total").value);
@@ -530,8 +531,8 @@ class App {
       if (code && code === p.barcode) this.toast("✓ Es el producto correcto");
       else if (code) this.toast("Ese código no coincide con " + p.name);
     };
-    $("#b-swap").onclick = () => this.openSubstitute(real || item);
-    $("#b-remove").onclick = async () => { for (const it of (siblings || [item])) await this.db.del("items", it.id); await this.refresh(); this.closeSheet(); this.render(); };
+    if (!item.quote) $("#b-swap").onclick = () => this.openSubstitute(real || item);
+    if (!item.quote) $("#b-remove").onclick = async () => { for (const it of (siblings || [item])) await this.db.del("items", it.id); await this.refresh(); this.closeSheet(); this.render(); };
     $("#b-save").onclick = async () => {
       const qty = this.readQty(s), total = parseMoney($("#b-total").value);
       if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y total");
@@ -541,12 +542,12 @@ class App {
         if (!name) return this.toast("Escribe el nombre de la tienda");
         storeId = await this.db.put("stores", { name, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null });
       }
-      await this.db.put("purchases", { productId: p.id, date: $("#b-date").value || today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: item.month, forProductId: item.substituteOf || null });
+      await this.db.put("purchases", { productId: p.id, date: $("#b-date").value || today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: item.month, forProductId: item.substituteOf || null, ...(item.quote ? { quote: true } : {}) });
       for (const it of (siblings || [item])) { it.checked = true; await this.db.put("items", it); }
       await this.refresh();
       this.closeSheet();
       this.render();
-      this.toast("Compra guardada");
+      this.toast(item.quote ? "Precio guardado" : "Compra guardada");
     };
   }
 
@@ -912,6 +913,37 @@ class App {
   }
 
   /**
+   * Open the price-only sheet for a product (not tied to the shopping list).
+   * @param {object} p Product.
+   * @returns {Promise<void>}
+   */
+  quoteFor(p) {
+    return this.openBuy({ productId: p.id, qty: null, unit: p.unit, month: this.month, quote: true });
+  }
+
+  /**
+   * Sheet to pick a product (search by name) and record a price just to keep or compare.
+   * @returns {void}
+   */
+  openQuote() {
+    const s = this.openSheet(`
+      <h2>Registrar un precio</h2>
+      <p class="sub">Para guardar cuánto vale algo (o verlo en otra tienda) sin comprarlo. También puedes usar 📷 arriba para escanear.</p>
+      <input id="q-search" type="search" placeholder="Buscar producto…" autocomplete="off">
+      <div id="q-list"></div>
+      <div class="btns"><button id="q-new">＋ Producto nuevo</button></div>`);
+    const paint = () => {
+      const q = fold(s.querySelector("#q-search").value.trim());
+      const list = this.products.filter((p) => !q || fold(p.name).includes(q) || (p.aliases || []).some((x) => fold(x).includes(q))).slice(0, 30);
+      s.querySelector("#q-list").innerHTML = list.map((p) => `<div class="row" data-q="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.category)}</div></div></div>`).join("") || `<p class="empty">Sin resultados.</p>`;
+      s.querySelectorAll("[data-q]").forEach((r) => (r.onclick = () => { this.closeSheet(); this.quoteFor(this.pmap.get(r.dataset.q)); }));
+    };
+    s.querySelector("#q-search").oninput = paint;
+    s.querySelector("#q-new").onclick = () => { const name = s.querySelector("#q-search").value.trim(); this.closeSheet(); this.openProduct(null, { name }); };
+    paint();
+  }
+
+  /**
    * Scan a barcode and jump to the matching product or offer to create it.
    * @returns {Promise<void>}
    */
@@ -919,6 +951,7 @@ class App {
     const code = await new Scanner().scan();
     if (!code) return;
     const p = this.products.find((x) => x.barcode === code);
+    if (p && this.tab === "prices") return this.quoteFor(p);
     if (p) {
       const item = this.items.find((i) => i.productId === p.id && i.month === this.month && !i.checked) || this.items.find((i) => i.productId === p.id && i.month === this.month);
       if (item) return this.openBuy(item);
@@ -942,9 +975,11 @@ class App {
       return { p, last: h[h.length - 1], prev: h[h.length - 2], n: h.length };
     }).sort((a, b) => b.last.date.localeCompare(a.last.date));
     this.root.innerHTML = bought.length ? bought.map(({ p, last, prev, n }) => `
-      <div class="row" data-pp="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${n} compra${n > 1 ? "s" : ""} · ${esc(this.storeName(last.storeId))} · ${last.date}</div></div>
+      <div class="row" data-pp="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${n} registro${n > 1 ? "s" : ""} · ${last.quote ? "cotización · " : ""}${esc(this.storeName(last.storeId))} · ${last.date}</div></div>
       <div class="price">${fmtMoney(last.unitPrice)}<small>/${unitLabel(last.unit)}</small><br>${prev ? deltaBadge(pctChange(last.unitPrice, prev.unitPrice)) : ""}</div></div>`).join("")
-      : `<p class="empty">Aún no hay compras. Toca un ítem de la lista para registrar su precio.</p>`;
+      : `<p class="empty">Aún no hay precios. Toca un ítem de la lista para registrar su compra, o usa el botón de abajo para guardar un precio.</p>`;
+    this.root.insertAdjacentHTML("beforeend", `<button class="fab" id="add-quote">＋ Registrar precio</button>`);
+    document.getElementById("add-quote").onclick = () => this.openQuote();
     this.root.querySelectorAll("[data-pp]").forEach((r) => (r.onclick = () => { this.priceProduct = r.dataset.pp; this.render(); }));
   }
 
@@ -970,7 +1005,7 @@ class App {
       ${(p.subs || []).map((id) => this.pmap.get(id)).filter((q) => q && this.historyOf(q.id).length).map((q) => { const l = this.historyOf(q.id).slice(-1)[0]; return `<div class="summary">↔ ${esc(q.name)}: <b>${fmtMoney(l.unitPrice)}/${unitLabel(l.unit)}</b> ${q.unit === p.unit ? deltaBadge(pctChange(l.unitPrice, h[h.length - 1].unitPrice)) + " vs " + esc(p.name) : ""}</div>`; }).join("")}
       ${h.slice().reverse().map((x, idx, arr) => {
         const prev = arr[idx + 1];
-        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}</div><div class="sub">${esc(fmtQty(x.qty, x.unit))} por ${fmtMoney(x.total)}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-editp="${x.id}">editar</button> <button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
+        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}${x.quote ? ` <span class="chip">cotización</span>` : ""}</div><div class="sub">${esc(fmtQty(x.qty, x.unit))} por ${fmtMoney(x.total)}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-editp="${x.id}">editar</button> <button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
       }).join("")}`;
     document.getElementById("back").onclick = () => { this.priceProduct = null; this.render(); };
     this.root.querySelectorAll("[data-editp]").forEach((b) => (b.onclick = () => this.openEditPurchase(this.purchases.find((x) => x.id === Number(b.dataset.editp)))));
