@@ -1,0 +1,15 @@
+{
+  "note": "Grupos de alternativas para ahorrar. Cada producto del grupo queda como sustituto de los demás. Se pueden editar por producto en la app.",
+  "groups": [
+    {"name": "Pescado", "category": "Proteínas", "unit": "g", "members": ["Filete de salmón", "Trucha", "Tilapia", "Filete de bacalao", "Merluza"]},
+    {"name": "Carne y ave frescas", "category": "Proteínas", "unit": "g", "members": ["Carne de res magra", "Lomo de cerdo", "Pechuga de pollo", "Muslo de pollo", "Pavo molido"]},
+    {"name": "Carne molida", "category": "Proteínas", "unit": "g", "members": ["Carne molida de res", "Pavo molido", "Carne molida de cerdo"]},
+    {"name": "Proteína vegetal", "category": "Proteínas", "unit": "g", "members": ["Tofu firme", "Lentejas rojas", "Fríjol", "Garbanzo"]},
+    {"name": "Hojas verdes", "category": "Verduras", "unit": "g", "members": ["Espinaca", "Kale", "Acelga", "Rúcula", "Hojas verdes mixtas"]},
+    {"name": "Crucíferas", "category": "Verduras", "unit": "g", "members": ["Brócoli", "Coliflor", "Coles de Bruselas", "Repollo"]},
+    {"name": "Tubérculos", "category": "Tubérculos", "unit": "g", "members": ["Papa", "Yuca", "Batata", "Arracacha"]},
+    {"name": "Granos", "category": "Granos y cereales", "unit": "g", "members": ["Quinua", "Arroz integral"]},
+    {"name": "Semillas y frutos secos", "category": "Grasas y semillas", "unit": "g", "members": ["Almendras", "Nueces", "Semillas de calabaza", "Maní"]},
+    {"name": "Frutos rojos", "category": "Frutas", "unit": "g", "members": ["Arándanos", "Fresa", "Mora"]}
+  ]
+}
