@@ -19,6 +19,15 @@ export function slug(name) {
 }
 
 /**
+ * Fold text for searching: lowercase and without accents.
+ * @param {string} s Any text.
+ * @returns {string} Normalized text.
+ */
+export function fold(s) {
+  return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+/**
  * Format a quantity with a friendly unit (g -> kg, ml -> L).
  * @param {number|null} qty Amount in base unit.
  * @param {string} unit One of g, ml, u, "al gusto".

@@ -3,9 +3,9 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { esc, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
+import { esc, fold, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -27,6 +27,7 @@ class App {
     this.filter = "pending";
     this.priceProduct = null;
     this.search = "";
+    this.listSearch = "";
     this.waitingWorker = null;
     this.root = document.getElementById("view");
     this.ready = false;
@@ -249,7 +250,12 @@ class App {
       return;
     }
     const mopts = this.months().map((m) => `<option value="${m}" ${m === this.month ? "selected" : ""}>${this.monthLabel(m)}</option>`).join("");
-    const shown = monthItems.filter((i) => (this.week === "all" || i.week === this.week)
+    const q = fold(this.listSearch.trim());
+    const matches = (i) => {
+      const p = this.pmap.get(i.productId);
+      return fold([p.name, p.category, ...(p.aliases || []), i.note].join(" ")).includes(q) || (p.barcode && p.barcode === q);
+    };
+    const shown = q ? monthItems.filter(matches) : monthItems.filter((i) => (this.week === "all" || i.week === this.week)
       && (this.filter === "all" || (this.filter === "pending" && !i.checked) || (this.filter === "flagged" && i.note)));
     const scope = monthItems.filter((i) => this.week === "all" || i.week === this.week);
     const done = scope.filter((i) => i.checked).length;
@@ -267,12 +273,18 @@ class App {
       return `<h3>${esc(cat)}</h3>` + rows.sort((a, b) => this.pmap.get(a.productId).name.localeCompare(this.pmap.get(b.productId).name, "es")).map((i) => this.itemRow(i)).join("");
     }).join("");
     this.root.innerHTML = `
+      <input id="list-search" type="search" placeholder="Buscar en la lista…" value="${esc(this.listSearch)}">
       <select id="month-sel" class="month-sel">${mopts}</select>
       <div class="seg">${weeks}</div>
       <div class="seg small">${filters}</div>
+      ${q ? `<p class="sub">Buscando en todo el mes (${shown.length} resultado${shown.length === 1 ? "" : "s"}) · <a href="#" id="clear-search">limpiar</a></p>` : ""}
       <div class="summary"><b>${done}/${scope.length}</b> comprados · Gastado este mes: <b>${fmtMoney(spent)}</b>${pending ? ` · Pendiente aprox.: <b>${fmtMoney(pending)}</b>` : ""}</div>
       ${groups || `<p class="empty">No hay ítems con este filtro.</p>`}
       <button class="fab" id="add-item">＋ Agregar a la lista</button>`;
+    const box = document.getElementById("list-search");
+    box.oninput = () => { this.listSearch = box.value; const pos = box.selectionStart; this.renderList(); const n = document.getElementById("list-search"); n.focus(); n.setSelectionRange(pos, pos); };
+    const clr = document.getElementById("clear-search");
+    if (clr) clr.onclick = (e) => { e.preventDefault(); this.listSearch = ""; this.renderList(); };
     document.getElementById("month-sel").onchange = (e) => { this.month = e.target.value; this.pickMonth(); this.render(); };
     this.root.querySelectorAll("[data-week]").forEach((b) => (b.onclick = () => { this.week = b.dataset.week === "all" ? "all" : Number(b.dataset.week); this.render(); }));
     this.root.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { this.filter = b.dataset.filter; this.render(); }));
@@ -290,7 +302,7 @@ class App {
     const p = this.pmap.get(i.productId);
     const h = this.historyOf(p.id);
     const last = h[h.length - 1];
-    const week = this.week === "all" ? `<span class="chip">S${i.week}</span>` : "";
+    const week = this.week === "all" || this.listSearch.trim() ? `<span class="chip">S${i.week}</span>` : "";
     const orig = i.substituteOf ? this.pmap.get(i.substituteOf) : null;
     const alt = !i.checked ? this.cheaperAlt(p) : null;
     const tip = !i.checked && (this.isExpensive(p) || alt) ? `<div class="sub tip">💸 ${this.isExpensive(p) ? "Caro hoy" : "Hay opción más barata"}${alt ? ` · ${esc(alt.p.name)} ${fmtMoney(alt.price)}/${unitLabel(alt.p.unit)} (${Math.abs(alt.pct).toFixed(0)}% menos)` : ""}</div>` : "";
@@ -629,8 +641,8 @@ class App {
    * @returns {void}
    */
   renderProducts() {
-    const q = this.search.toLowerCase();
-    const list = this.products.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.aliases || []).some((a) => a.toLowerCase().includes(q)) || p.barcode === q);
+    const q = fold(this.search.trim());
+    const list = this.products.filter((p) => !q || fold(p.name).includes(q) || (p.aliases || []).some((a) => fold(a).includes(q)) || p.barcode === q);
     this.root.innerHTML = `
       <input id="search" type="search" placeholder="Buscar producto o alias…" value="${esc(this.search)}">
       ${list.map((p) => {
