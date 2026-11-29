@@ -3,9 +3,9 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { esc, fold, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
+import { esc, fold, parseDec, parseMoney, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.6.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -402,7 +402,7 @@ class App {
         <div class="name">${esc(p.name)} ${week}</div>
         <div class="sub">${esc(fmtQty(i.qty, i.unit))}${orig ? ` · <span class="swap">↔ en lugar de ${esc(orig.name)}</span>` : ""}${i.note ? ` · <span class="warn">⚠ ${esc(i.note)}</span>` : ""}</div>${tip}
       </div>
-      <div class="price">${last ? fmtMoney(last.unitPrice) + "<small>/" + unitLabel(last.unit) + "</small>" : ""}</div>
+      <div class="price">${last ? fmtMoney(last.unitPrice) + "<small>/" + unitLabel(last.unit) + "</small><br><small>pagaste " + fmtMoney(last.total) + "</small>" : ""}</div>
     </div>`;
   }
 
@@ -416,6 +416,67 @@ class App {
     it.checked = !it.checked;
     await this.db.put("items", it);
     this.render();
+  }
+
+  /**
+   * HTML of the quantity input with a unit selector (kg/g, L/ml, u).
+   * @param {object} p Product.
+   * @param {number|string} baseQty Quantity in base unit (g, ml, u) or "".
+   * @returns {string} HTML.
+   */
+  qtyField(p, baseQty) {
+    const big = p.unit === "g" ? ["kg", "g"] : p.unit === "ml" ? ["L", "ml"] : null;
+    if (!big) return `<label>Cantidad comprada (unidades)<input id="b-qty" type="text" inputmode="decimal" value="${baseQty || ""}"><input id="b-unit" type="hidden" value="1"></label>`;
+    const useBig = true;
+    const shown = baseQty === "" ? "" : useBig ? baseQty / 1000 : baseQty;
+    return `<label>Cantidad comprada<div class="qty-row"><input id="b-qty" type="text" inputmode="decimal" placeholder="ej. 0,7" value="${String(shown).replace(".", ",")}">
+      <select id="b-unit"><option value="1000" ${useBig ? "selected" : ""}>${big[0]}</option><option value="1" ${useBig ? "" : "selected"}>${big[1]}</option></select></div></label>`;
+  }
+
+  /**
+   * Read the quantity field in base units (g, ml, u).
+   * @param {Element} root Sheet element.
+   * @returns {number} Quantity in base unit.
+   */
+  readQty(root) {
+    return parseDec(root.querySelector("#b-qty").value) * Number(root.querySelector("#b-unit").value);
+  }
+
+  /**
+   * Sheet to edit a saved purchase (quantity, total, store, date).
+   * @param {object} pu Purchase record.
+   * @returns {void}
+   */
+  openEditPurchase(pu) {
+    const p = this.pmap.get(pu.productId);
+    const stores = this.stores.map((st) => `<option value="${st.id}" ${st.id === pu.storeId ? "selected" : ""}>${esc(st.name)}</option>`).join("");
+    const s = this.openSheet(`
+      <h2>Editar compra · ${esc(p.name)}</h2>
+      ${this.qtyField(p, pu.qty)}
+      <label>Total pagado (COP)<input id="b-total" type="text" inputmode="numeric" value="${pu.total}"></label>
+      <div id="b-calc" class="calc"></div>
+      <label>Tienda<select id="b-store"><option value="">— sin tienda —</option>${stores}</select></label>
+      <label>Fecha<input id="b-date" type="date" value="${pu.date}"></label>
+      <div class="btns"><button class="primary" id="b-save">Guardar cambios</button><button class="ghost" id="b-del">Borrar compra</button></div>`);
+    const $ = (id) => s.querySelector(id);
+    const calc = () => {
+      const q = this.readQty(s), t = parseMoney($("#b-total").value);
+      $("#b-calc").innerHTML = q && t ? `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, p.unit))} = <b>${fmtMoney(unitPrice(t, q, p.unit))}/${unitLabel(p.unit)}</b>` : "";
+    };
+    ["#b-qty", "#b-total"].forEach((id) => ($(id).oninput = calc));
+    $("#b-unit").onchange = calc;
+    calc();
+    $("#b-del").onclick = async () => { await this.db.del("purchases", pu.id); await this.refresh(); this.closeSheet(); this.render(); };
+    $("#b-save").onclick = async () => {
+      const qty = this.readQty(s), total = parseMoney($("#b-total").value);
+      if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y total");
+      const date = $("#b-date").value || pu.date;
+      await this.db.put("purchases", { ...pu, qty, total, unitPrice: unitPrice(total, qty, p.unit), date, storeId: $("#b-store").value ? Number($("#b-store").value) : null });
+      await this.refresh();
+      this.closeSheet();
+      this.render();
+      this.toast("Compra actualizada");
+    };
   }
 
   /**
@@ -435,8 +496,8 @@ class App {
       <h2>${esc(p.name)}</h2>
       <p class="sub">${last ? `Última vez: ${fmtMoney(last.unitPrice)}/${unitLabel(last.unit)} · ${esc(this.storeName(last.storeId))} · ${last.date}` : "Primera compra registrada"}</p>
       ${(() => { const a = this.cheaperAlt(p); return a ? `<p class="tip">💸 ${esc(a.p.name)} está a ${fmtMoney(a.price)}/${unitLabel(a.p.unit)} (${Math.abs(a.pct).toFixed(0)}% menos que ${esc(p.name)}).</p>` : ""; })()}
-      <label>Cantidad comprada (${p.unit === "u" ? "unidades" : p.unit})<input id="b-qty" type="number" inputmode="decimal" min="0" value="${qty0}"></label>
-      <label>Total pagado (COP)<input id="b-total" type="number" inputmode="numeric" min="0"></label>
+      ${this.qtyField(p, qty0)}
+      <label>Total pagado (COP)<input id="b-total" type="text" inputmode="numeric" placeholder="ej. 26020"></label>
       <div id="b-calc" class="calc"></div>
       <label>Tienda<select id="b-store"><option value="">— elegir —</option>${stores}<option value="new">＋ Nueva tienda aquí…</option></select></label>
       <input id="b-newstore" placeholder="Nombre de la nueva tienda" hidden>
@@ -445,12 +506,13 @@ class App {
       <div class="btns"><button class="primary" id="b-save">Guardar compra</button><button id="b-swap">↔ Sustituir</button><button id="b-scan">📷 Código</button><button class="ghost" id="b-remove">Quitar de la lista</button></div>`);
     const $ = (id) => s.querySelector(id);
     const calc = () => {
-      const q = Number($("#b-qty").value), t = Number($("#b-total").value);
+      const q = this.readQty(s), t = parseMoney($("#b-total").value);
       if (!q || !t) { $("#b-calc").innerHTML = ""; return; }
       const up = unitPrice(t, q, p.unit);
-      $("#b-calc").innerHTML = `= <b>${fmtMoney(up)}/${unitLabel(p.unit)}</b> ${last ? deltaBadge(pctChange(up, last.unitPrice)) + " vs. última" : ""}`;
+      $("#b-calc").innerHTML = `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, p.unit))} = <b>${fmtMoney(up)}/${unitLabel(p.unit)}</b> ${last ? deltaBadge(pctChange(up, last.unitPrice)) + " vs. última" : ""}`;
     };
     $("#b-qty").oninput = calc;
+    $("#b-unit").onchange = calc;
     $("#b-total").oninput = calc;
     $("#b-store").onchange = () => ($("#b-newstore").hidden = $("#b-store").value !== "new");
     let pos = null;
@@ -471,7 +533,7 @@ class App {
     $("#b-swap").onclick = () => this.openSubstitute(real || item);
     $("#b-remove").onclick = async () => { for (const it of (siblings || [item])) await this.db.del("items", it.id); await this.refresh(); this.closeSheet(); this.render(); };
     $("#b-save").onclick = async () => {
-      const qty = Number($("#b-qty").value), total = Number($("#b-total").value);
+      const qty = this.readQty(s), total = parseMoney($("#b-total").value);
       if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y total");
       let storeId = $("#b-store").value ? ($("#b-store").value === "new" ? "new" : Number($("#b-store").value)) : null;
       if (storeId === "new") {
@@ -908,9 +970,10 @@ class App {
       ${(p.subs || []).map((id) => this.pmap.get(id)).filter((q) => q && this.historyOf(q.id).length).map((q) => { const l = this.historyOf(q.id).slice(-1)[0]; return `<div class="summary">↔ ${esc(q.name)}: <b>${fmtMoney(l.unitPrice)}/${unitLabel(l.unit)}</b> ${q.unit === p.unit ? deltaBadge(pctChange(l.unitPrice, h[h.length - 1].unitPrice)) + " vs " + esc(p.name) : ""}</div>`; }).join("")}
       ${h.slice().reverse().map((x, idx, arr) => {
         const prev = arr[idx + 1];
-        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}</div><div class="sub">${esc(fmtQty(x.qty, x.unit))} por ${fmtMoney(x.total)}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
+        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}</div><div class="sub">${esc(fmtQty(x.qty, x.unit))} por ${fmtMoney(x.total)}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-editp="${x.id}">editar</button> <button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
       }).join("")}`;
     document.getElementById("back").onclick = () => { this.priceProduct = null; this.render(); };
+    this.root.querySelectorAll("[data-editp]").forEach((b) => (b.onclick = () => this.openEditPurchase(this.purchases.find((x) => x.id === Number(b.dataset.editp)))));
     this.root.querySelectorAll("[data-delp]").forEach((b) => (b.onclick = async () => { await this.db.del("purchases", Number(b.dataset.delp)); await this.refresh(); this.render(); }));
   }
 

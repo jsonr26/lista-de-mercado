@@ -127,3 +127,24 @@ export function getPosition() {
     );
   });
 }
+
+/**
+ * Parse a decimal typed with comma or dot ("0,700" or "0.7").
+ * @param {string} v Raw text.
+ * @returns {number} Number, or 0 if invalid.
+ */
+export function parseDec(v) {
+  const n = Number(String(v).trim().replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Parse a money amount typed with thousand separators ("26.020", "26,020" or "26020").
+ * @param {string} v Raw text.
+ * @returns {number} Pesos as a number, or 0 if invalid.
+ */
+export function parseMoney(v) {
+  const s = String(v).trim();
+  if (/^\d{1,3}([.,]\d{3})+$/.test(s)) return Number(s.replace(/[.,]/g, ""));
+  return parseDec(s);
+}
