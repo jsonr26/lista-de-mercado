@@ -1,7 +1,7 @@
 /** Service worker: caches the app shell for offline use and applies updates on demand. */
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const CACHE = "mercado-" + VERSION;
-const SHELL = ["./", "index.html", "styles.css", "manifest.webmanifest", "lib/zxing.min.js", "js/app.js", "js/db.js", "js/util.js", "js/scanner.js", "js/backup.js", "js/planner.js", "js/cloud.js", "data/sustitutos.json", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
+const SHELL = ["./", "index.html", "styles.css", "manifest.webmanifest", "lib/zxing.min.js", "js/app.js", "js/db.js", "js/util.js", "js/scanner.js", "js/backup.js", "js/planner.js", "data/sustitutos.json", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
   /** Pre-cache the whole shell; the new worker waits until the user taps "Actualizar". */

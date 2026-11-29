@@ -3,10 +3,9 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, planWeek } from "./planner.js";
-import { OneDrive, redirectUri } from "./cloud.js";
 import { esc, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.2.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -25,8 +24,6 @@ class App {
     this.tab = "list";
     this.month = "";
     this.week = 1;
-    this.dirty = false;
-    this.syncTimer = null;
     this.filter = "pending";
     this.priceProduct = null;
     this.search = "";
@@ -81,7 +78,6 @@ class App {
     document.getElementById("sheet-bg").onclick = () => this.closeSheet();
     this.render();
     this.registerWorker();
-    await this.startCloud();
   }
 
   /**
@@ -169,7 +165,6 @@ class App {
     this.items = await this.db.all("items");
     this.purchases = (await this.db.all("purchases")).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     this.stores = (await this.db.all("stores")).sort((a, b) => a.name.localeCompare(b.name, "es"));
-    if (this.ready) this.markDirty();
   }
 
   /**
@@ -494,7 +489,7 @@ class App {
       if ($("#del-plan")) $("#del-plan").onclick = async () => { if (confirm("¿Quitar el plan importado de este teléfono?")) { await this.db.del("meta", "plan"); this.render(); } };
     };
     if (!plan) {
-      this.root.innerHTML = `<p class="sub">La app no trae ningún plan: tú lo importas desde un archivo tuyo y se guarda solo en tu teléfono (y en tu OneDrive si lo conectas).</p>${files}`;
+      this.root.innerHTML = `<p class="sub">La app no trae ningún plan: tú lo importas desde un archivo tuyo y se guarda solo en tu teléfono.</p>${files}`;
       return bind();
     }
     const cfg = await this.getCfg();
@@ -564,7 +559,6 @@ class App {
         if (data.schema !== "mercado-plan-v1") throw new Error("No es un archivo de plan");
         await this.db.put("meta", { key: "plan", value: data });
         if (data.config && !(await this.db.get("meta", "cfg"))) await this.db.put("meta", { key: "cfg", value: { ...DEFAULT_CFG, ...data.config } });
-        this.markDirty();
         this.toast("Plan importado");
       } else {
         await this.importMonthly(data);
@@ -621,72 +615,6 @@ class App {
     this.tab = "list";
     this.render();
     this.toast(`Lista generada: ${total} ítems${swapped ? `, ${swapped} con alternativa más barata` : ""}${flagged ? `, ${flagged} marcados ⚠` : ""}`);
-  }
-
-  // ---------- CLOUD ----------
-
-  /**
-   * Prepare OneDrive: finish a pending sign-in and look for a newer remote copy.
-   * @returns {Promise<void>}
-   */
-  async startCloud() {
-    const cfg = (await this.db.get("meta", "onedrive"))?.value || { clientId: "", tenant: "consumers" };
-    this.cloud = new OneDrive(cfg, (c) => this.db.put("meta", { key: "onedrive", value: c }));
-    try {
-      if (await this.cloud.handleRedirect()) { this.tab = "settings"; this.render(); this.toast("OneDrive conectado"); }
-    } catch (e) { this.toast("OneDrive: " + e.message); }
-    if (this.cloud.connected) {
-      try {
-        const remote = await this.cloud.remoteTime();
-        const last = (await this.db.get("meta", "lastSync"))?.value || 0;
-        if (remote && remote > last + 1000 && confirm("Hay una copia más reciente en OneDrive. ¿Cargarla ahora? Reemplaza lo que hay en este teléfono.")) await this.syncDown();
-      } catch (e) { this.toast("OneDrive: vuelve a conectar (" + e.message + ")"); }
-    }
-  }
-
-  /**
-   * Flag local changes and schedule an automatic upload when OneDrive is connected.
-   * @returns {void}
-   */
-  markDirty() {
-    this.dirty = true;
-    if (this.cloud && this.cloud.connected) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = setTimeout(() => this.syncUp(true), 8000);
-    }
-  }
-
-  /**
-   * Upload all data to OneDrive.
-   * @param {boolean} silent Do not show success messages.
-   * @returns {Promise<void>}
-   */
-  async syncUp(silent = false) {
-    try {
-      const t = await this.cloud.push(await this.db.exportAll());
-      await this.db.put("meta", { key: "lastSync", value: t });
-      this.dirty = false;
-      if (!silent) this.toast("Subido a OneDrive");
-    } catch (e) { this.toast("OneDrive: " + e.message); }
-  }
-
-  /**
-   * Replace local data with the OneDrive copy.
-   * @returns {Promise<void>}
-   */
-  async syncDown() {
-    try {
-      const data = await this.cloud.pull();
-      if (!data) return this.toast("No hay copia en OneDrive todavía");
-      this.ready = false;
-      await this.db.importAll(data);
-      await this.db.put("meta", { key: "lastSync", value: (await this.cloud.remoteTime()) || Date.now() });
-      await this.refresh();
-      this.ready = true;
-      this.pickMonth();
-      this.render();
-      this.toast("Datos cargados desde OneDrive");
-    } catch (e) { this.ready = true; this.toast("OneDrive: " + e.message); }
   }
 
   // ---------- PRODUCTS ----------
@@ -909,15 +837,8 @@ class App {
       <h3>Tiendas</h3>
       ${this.stores.map((s) => `<div class="row"><div class="grow"><div class="name">${esc(s.name)}</div><div class="sub">${s.lat != null ? "📍 con ubicación" : "sin ubicación"}</div></div><button class="mini" data-rn="${s.id}">renombrar</button><button class="mini" data-ds="${s.id}">borrar</button></div>`).join("") || `<p class="sub">Se crean al registrar una compra.</p>`}
       <button id="add-store">＋ Tienda en mi ubicación actual</button>
-      <h3>OneDrive (automático)</h3>
-      <p class="sub">Guarda y sincroniza tus datos en una carpeta privada de tu OneDrive (Apps → carpeta de la app). Cada cambio se sube solo.</p>
-      <label>ID de aplicación (Azure)<input id="od-id" value="${esc(this.cloud.cfg.clientId || "")}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
-      <label>Tipo de cuenta<select id="od-tenant"><option value="consumers" ${this.cloud.cfg.tenant === "consumers" ? "selected" : ""}>Personal (outlook, hotmail, live)</option><option value="organizations" ${this.cloud.cfg.tenant === "organizations" ? "selected" : ""}>Trabajo o escuela</option><option value="common" ${this.cloud.cfg.tenant === "common" ? "selected" : ""}>Ambas</option></select></label>
-      <p class="sub">URI de redirección para registrar: <b>${esc(redirectUri())}</b></p>
-      <p class="sub">Estado: ${this.cloud.connected ? "conectado" : "sin conectar"}${this.dirty ? " · cambios pendientes de subir" : ""}</p>
-      <div class="btns"><button id="od-conn">${this.cloud.connected ? "Reconectar" : "Conectar OneDrive"}</button>${this.cloud.connected ? `<button id="od-up">Subir ahora</button><button id="od-down">Bajar ahora</button><button class="danger" id="od-off">Desconectar</button>` : ""}</div>
       <h3>Copia de seguridad</h3>
-      <p class="sub">Los datos viven en este teléfono (y en OneDrive si lo conectas). Puedes exportar un archivo cuando quieras.</p>
+      <p class="sub">Tus datos viven solo en este teléfono. Exporta un archivo de vez en cuando y guárdalo en Archivos (iCloud, Drive u OneDrive).</p>
       <div class="btns"><button id="exp">Exportar archivo</button><button id="imp">Importar archivo</button></div>
       <input id="imp-file" type="file" accept="application/json" hidden>
       <label>Repo privado para copia (usuario/repo)<input id="g-repo" value="${esc(gh.repo)}" placeholder="jsonr26/mercado-datos"></label>
@@ -944,13 +865,6 @@ class App {
       if (!confirm("¿Borrar esta tienda? Las compras quedarán como “sin tienda”.")) return;
       await this.db.del("stores", Number(b.dataset.ds)); await this.refresh(); this.render();
     }));
-    const saveOd = async () => { this.cloud.cfg.clientId = $("#od-id").value.trim(); this.cloud.cfg.tenant = $("#od-tenant").value; await this.db.put("meta", { key: "onedrive", value: this.cloud.cfg }); };
-    $("#od-conn").onclick = async () => { await saveOd(); if (!this.cloud.cfg.clientId) return this.toast("Falta el ID de aplicación"); this.cloud.login(); };
-    if (this.cloud.connected) {
-      $("#od-up").onclick = async () => { await saveOd(); await this.syncUp(); this.render(); };
-      $("#od-down").onclick = async () => { if (confirm("Esto reemplaza los datos de este teléfono con los de OneDrive. ¿Continuar?")) await this.syncDown(); };
-      $("#od-off").onclick = async () => { this.cloud.cfg.token = null; await this.db.put("meta", { key: "onedrive", value: this.cloud.cfg }); this.render(); };
-    }
     $("#exp").onclick = async () => exportFile(await this.db.exportAll());
     $("#imp").onclick = () => $("#imp-file").click();
     $("#imp-file").onchange = async (e) => {

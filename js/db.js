@@ -1,7 +1,7 @@
 /** IndexedDB storage: products, list items, purchases, stores and small meta values. */
 
 const STORES = ["products", "items", "purchases", "stores", "meta"];
-const SECRET_META = ["github", "onedrive", "lastSync", "dirty"];
+const SECRET_META = ["github"];
 
 /**
  * Turn an IndexedDB request into a promise.
