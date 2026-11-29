@@ -2,10 +2,10 @@
 import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
-import { DEFAULT_CFG, planWeek } from "./planner.js";
+import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.2.2";
+const APP_VERSION = "1.3.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -509,6 +509,7 @@ class App {
       ${[1, 2, 3, 4].map((w) => `<div class="row"><div class="grow"><div class="name">Semana ${w} del mes</div><select class="g-week" data-w="${w}">${weekOpts(w)}</select></div><label class="chk"><input class="g-away" data-w="${w}" type="checkbox">fuera de casa</label></div>`).join("")}
       <p class="sub">Días que cocinas en casa:</p>
       <div class="seg small" id="g-days">${DAYS.map((d, i) => `<button class="on" data-d="${i}">${d}</button>`).join("")}</div>
+      ${plan.recipes && plan.recipes.length ? `<label>Recetas del plan económico por semana (${plan.recipes.length} disponibles)<select id="g-rec">${[0, 1, 2, 3].map((n) => `<option ${n === 1 ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}
       <label class="chk wide"><input id="g-cheap" type="checkbox"> Usar la alternativa más barata cuando ya conozca su precio</label>
       <div class="btns"><button class="primary" id="g-go">Generar lista del mes</button></div>
       ${files}`;
@@ -522,7 +523,7 @@ class App {
       if (!c.people.length) return this.toast("Agrega al menos una persona");
       await this.db.put("meta", { key: "cfg", value: c });
       const opts = {
-        month: $("#g-month").value, cheap: $("#g-cheap").checked,
+        month: $("#g-month").value, cheap: $("#g-cheap").checked, recipesPerWeek: $("#g-rec") ? Number($("#g-rec").value) : 0,
         weekMap: [...this.root.querySelectorAll(".g-week")].map((x) => Number(x.value)),
         away: [...this.root.querySelectorAll(".g-away")].map((x) => x.checked),
         days: [...this.root.querySelectorAll("#g-days button")].map((x) => x.classList.contains("on")),
@@ -597,10 +598,13 @@ class App {
     const old = this.items.filter((i) => i.month === opts.month && i.fromPlan && !i.checked);
     if (old.length && !confirm(`Ya hay una lista generada para ${this.monthLabel(opts.month)}. ¿Reemplazar los ${old.length} ítems sin comprar?`)) return;
     for (const i of old) await this.db.del("items", i.id);
-    let total = 0, swapped = 0, flagged = 0;
+    let total = 0, swapped = 0, flagged = 0, cursor = 0, used = 0;
+    const recipes = plan.recipes || [];
     for (let w = 1; w <= 4; w++) {
       if (opts.away[w - 1]) continue;
-      for (const line of planWeek(plan.weeks[opts.weekMap[w - 1] - 1], opts.days, plan, cfg)) {
+      const picks = {};
+      if (recipes.length) for (const slot of RECIPE_SLOTS[opts.recipesPerWeek || 0]) if (opts.days[slot]) { picks[slot] = recipes[cursor++ % recipes.length]; used++; }
+      for (const line of planWeek(plan.weeks[opts.weekMap[w - 1] - 1], opts.days, plan, cfg, picks)) {
         let p = await this.ensureProduct(line), from;
         const alt = opts.cheap ? this.cheaperAlt(p) : null;
         if (alt) { from = p.id; p = alt.p; swapped++; }
@@ -615,7 +619,7 @@ class App {
     this.pickMonth();
     this.tab = "list";
     this.render();
-    this.toast(`Lista generada: ${total} ítems${swapped ? `, ${swapped} con alternativa más barata` : ""}${flagged ? `, ${flagged} marcados ⚠` : ""}`);
+    this.toast(`Lista generada: ${total} ítems${used ? `, ${used} recetas` : ""}${swapped ? `, ${swapped} con alternativa más barata` : ""}${flagged ? `, ${flagged} marcados ⚠` : ""}`);
   }
 
   // ---------- PRODUCTS ----------

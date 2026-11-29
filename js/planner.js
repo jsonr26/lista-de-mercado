@@ -68,22 +68,40 @@ export function parseExtras(text) {
     .map((a) => ({ name: a[0], qty: Number(a[1]), unit: ["g", "ml", "u"].includes(a[2]) ? a[2] : "g", cat: "Otros" }));
 }
 
+/** Weekday indexes (0 = Monday) that get a recipe, for 0 to 3 recipes per week. */
+export const RECIPE_SLOTS = [[], [2], [2, 5], [1, 3, 5]];
+
+/**
+ * Ingredients of a recipe scaled to the household (recipe servings -> adult equivalents x meals).
+ * @param {{servings:number,ingredients:Array}} recipe Recipe with quantities for `servings` portions.
+ * @param {object} cfg Household settings.
+ * @returns {Array<{name:string,qty:number,unit:string,cat:string}>} Raw ingredients.
+ */
+export function planRecipe(recipe, cfg) {
+  const k = (adultEq(cfg) * cfg.comboMeals) / recipe.servings;
+  return recipe.ingredients.map((i) => ({ name: i.name, qty: i.qty * k, unit: i.unit, cat: i.cat }));
+}
+
 /**
  * Aggregate one plan week into shopping lines.
  * @param {object} week Plan week with 7 days.
  * @param {boolean[]} daysOn Which days are cooked at home (length 7).
  * @param {object} plan Imported plan.
  * @param {object} cfg Household settings.
+ * @param {Object<number,object>} [picks] Recipe to use instead of the plan day, by weekday index.
  * @returns {Array<{name:string,qty:number,unit:string,cat:string}>} Rounded lines, one per name+unit.
  */
-export function planWeek(week, daysOn, plan, cfg) {
+export function planWeek(week, daysOn, plan, cfg, picks = {}) {
   const acc = new Map();
   const add = (l) => {
     const k = l.name.toLowerCase() + "|" + l.unit;
     const cur = acc.get(k);
     if (cur) cur.qty += l.qty; else acc.set(k, { ...l });
   };
-  week.days.forEach((d, i) => { if (daysOn[i] !== false) planDay(d, plan, cfg).forEach(add); });
+  week.days.forEach((d, i) => {
+    if (daysOn[i] === false) return;
+    (picks[i] ? planRecipe(picks[i], cfg) : planDay(d, plan, cfg)).forEach(add);
+  });
   parseExtras(cfg.extras).forEach(add);
   return [...acc.values()].map((l) => ({ ...l, qty: roundQty(l.qty, l.unit) })).sort((a, b) => a.cat.localeCompare(b.cat, "es") || a.name.localeCompare(b.name, "es"));
 }

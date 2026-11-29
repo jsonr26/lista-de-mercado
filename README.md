@@ -10,7 +10,7 @@ App web instalable (PWA) para hacer el mercado: lista mensual por semanas, plani
 3. Abre la app desde el ícono (así la cámara y la ubicación funcionan bien y los datos no se borran).
 
 ## Primer uso
-1. Pestaña **Plan** → *Importar plan (.json)* con tu archivo de plan (esquema `mercado-plan-v1`).
+1. Pestaña **Plan** → *Importar plan (.json)* con tu archivo de plan (esquema `mercado-plan-v1`: semanas con combinaciones, `proteins`, y opcionalmente `recipes` con cantidades por receta).
 2. Ajusta el hogar (personas y pesos), elige el mes y semanas, y pulsa **Generar lista del mes**.
 3. También puedes importar una lista ya hecha con *Importar lista mensual (.json)*.
 
