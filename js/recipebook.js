@@ -403,6 +403,7 @@ function pickBreakfast(opts, seed, used = new Set()) {
  */
 export function buildDay(a) {
   const page = buildDayCore(a);
+  page.check = a.dayObj ? a.dayObj.check || null : null;
   if (page.meals.length) { const sn = snackOf(a.cfg, a.resolve, a.week, a.dayIdx, a.usedSn || new Set()); if (sn) page.meals.push(sn); }
   return page;
 }

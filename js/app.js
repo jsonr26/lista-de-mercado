@@ -3,12 +3,12 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { buildDay, carbDef } from "./recipebook.js";
+import { buildDay, carbDef, kindOf } from "./recipebook.js";
 import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.15.0";
+const APP_VERSION = "1.15.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -939,20 +939,38 @@ class App {
         || this.products.find((p) => fold(p.name).includes(n) || n.includes(fold(p.name)))
         || (tk.length ? this.products.find((p) => { const pw = words(p.name); return tk.every((w) => pw.includes(w)); }) : null);
     };
+    const equiv = (p) => (p.category !== "Proteínas" ? null : this.products.find((q) => q.id !== p.id && bought.has(q.id) && kindOf(q.name) === kindOf(p.name) && words(q.name).some((w) => words(p.name).includes(w))) || null);
     const resolve = (name) => {
       const p = find(name);
       if (!p) return { name, state: "falta" };
       if (bought.has(p.id)) return { name: p.name, state: "comprado" };
-      const sub = (p.subs || []).find((id) => bought.has(id));
+      const subs = (p.subs || []).filter((id) => bought.has(id));
+      const sub = subs.find((id) => kindOf(this.pmap.get(id)?.name) === kindOf(p.name)) || subs[0];
       if (sub) return { name: this.pmap.get(sub).name, state: "comprado" };
+      const eq = equiv(p);
+      if (eq) return { name: eq.name, state: "comprado" };
       const used = this.pmap.get(listed.get(p.id)) || p;
       if (bought.has(used.id)) return { name: used.name, state: "comprado" };
       return { name: used.name, state: listed.has(p.id) ? "en lista" : "falta" };
     };
-    resolve.direct = (name) => { const p = find(name); return !!p && bought.has(p.id); };
-    resolve.alts = (name) => { const p = find(name); if (!p) return []; return [p.id, ...(p.subs || [])].filter((id) => bought.has(id)).map((id) => this.pmap.get(id)?.name).filter(Boolean); };
+    resolve.direct = (name) => { const p = find(name); return !!p && (bought.has(p.id) || !!equiv(p) || (p.subs || []).some((id) => bought.has(id) && kindOf(this.pmap.get(id)?.name) === kindOf(p.name))); };
+    resolve.alts = (name) => { const p = find(name); if (!p) return []; return [p.id, ...(p.subs || []), equiv(p)?.id].filter((id) => id && bought.has(id)).map((id) => this.pmap.get(id)?.name).filter(Boolean); };
     resolve.boughtOf = (cat) => this.products.filter((p) => p.category === cat && bought.has(p.id)).map((p) => p.name);
     return resolve;
+  }
+
+  /**
+   * One line telling if the day follows the plan or uses a suggested dish, and what was missing.
+   * @param {object} page Day page.
+   * @returns {string} HTML paragraph (empty if no check).
+   */
+  checkLine(page) {
+    const c = page.check;
+    if (!c) return "";
+    const miss = c.missing.length ? ` Faltó: ${c.missing.join(", ")}.` : "";
+    return c.plan
+      ? `<p class="sub">✓ Sigue tu plan: ${esc(c.planTitle)}.${esc(miss)}</p>`
+      : `<p class="sub">↻ Receta sugerida. Tu plan pedía «${esc(c.planTitle)}».${esc(miss)}</p>`;
   }
 
   /**
@@ -973,7 +991,7 @@ class App {
     const carbs = [...new Set([...resolve.boughtOf("Granos y cereales"), ...resolve.boughtOf("Frutas"), ...resolve.boughtOf("Tubérculos")].filter((n) => carbDef(n)))];
     const named = (re) => resolve.boughtOf("Condimentos").concat(resolve.boughtOf("Lácteos y huevos")).find((n) => re.test(n)) || null;
     const crema = resolve.boughtOf("Lácteos y huevos").filter((n) => /crema de leche/i.test(n));
-    const ctxBase = { direct: resolve.direct, alts: resolve.alts, vegs, fats, carbs, crema, protAll: resolve.boughtOf("Proteínas"), vinagre: named(/balsámico/i), ajoPolvo: named(/ajo en polvo/i) };
+    const ctxBase = { has: (n) => resolve(n).state === "comprado", direct: resolve.direct, alts: resolve.alts, vegs, fats, carbs, crema, protAll: resolve.boughtOf("Proteínas"), vinagre: named(/balsámico/i), ajoPolvo: named(/ajo en polvo/i) };
     for (let w = 1; w <= 4; w++) {
       if (menu.away[w - 1]) continue;
       const planWeek = menu.weekMap[w - 1] || w;
@@ -1015,6 +1033,7 @@ class App {
       <div class="seg small" id="ck-weeks">${weeks.map((w) => `<button class="${w === this.cookWeek ? "on" : ""}" data-w="${w}">Sem ${w}</button>`).join("")}</div>
       <div class="seg small" id="ck-days">${DAYS.map((d, i) => `<button class="${i === cur.idx ? "on" : ""}" data-d="${i}">${d}</button>`).join("")}</div>
       <h2>${esc(cur.page.day)} · ${esc(cur.page.title)}</h2>
+      ${this.checkLine(cur.page)}
       ${meals || `<p class="empty">Este día no se cocina en casa.</p>`}
       ${cur.page.note ? `<p class="sub">⚠ ${esc(cur.page.note)}</p>` : ""}
       <h3>Exportar</h3>
@@ -1028,6 +1047,15 @@ class App {
     const label = () => `recetario-${month}-${$("#ck-scope").value === "month" ? "mes" : $("#ck-scope").value === "week" ? "sem" + this.cookWeek : "sem" + this.cookWeek + "-" + DAYS[cur.idx]}`;
     $("#ck-pdf").onclick = () => this.exportCook(chosen(), month, label(), "pdf");
     $("#ck-xlsx").onclick = () => this.exportCook(chosen(), month, label(), "xlsx");
+  }
+
+  /**
+   * Rows that compare each day with the plan: followed or replaced, and what was missing.
+   * @param {{week:number,page:object}[]} list Day pages.
+   * @returns {string[][]} Rows [week and day, plan dish, result, missing].
+   */
+  planCheck(list) {
+    return list.filter((d) => d.page.check).map((d) => [`S${d.week} ${d.page.day}`, d.page.check.planTitle, d.page.check.plan ? "Sigue el plan" : "Sustituido", d.page.check.missing.join(", ") || "-"]);
   }
 
   /**
@@ -1069,13 +1097,16 @@ class App {
       weeks.forEach((w) => {
         blocks.push({ t: "h1", text: `Semana ${w}: menú de la semana` });
         const cell = (m) => (m ? m.title.replace(" (porción reservada)", " (reserva)") : "-");
-        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena", "Onces"], widths: [44, 110, 110, 110, 100], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena", "onces"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) : "Fuera de casa"))]) });
+        const star = (d, k) => (k === "almuerzo" && d.page.check && !d.page.check.plan ? " *" : "");
+        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena", "Onces"], widths: [44, 110, 110, 110, 100], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena", "onces"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) + star(d, k) : "Fuera de casa"))]) });
         blocks.push({ t: "gap" });
       });
-      blocks.push({ t: "note", text: "Solo incluye ingredientes ya comprados. La cena es la porción reservada del almuerzo." });
+      blocks.push({ t: "note", text: "Solo incluye ingredientes ya comprados. La cena es la porción reservada del almuerzo. * = receta sugerida porque faltaban ingredientes del plato de tu plan." });
+      blocks.push({ t: "h1", text: "Validación contra tu plan" }, { t: "grid", head: ["Día", "Plato del plan", "Resultado", "Faltante"], widths: [60, 170, 80, 190], rows: this.planCheck(list) });
       list.forEach((d) => {
         blocks.push({ t: "break" });
         blocks.push({ t: "h1", text: `Semana ${d.week} · ${d.page.day}: ${d.page.title}` });
+        if (d.page.check) blocks.push({ t: "note", text: d.page.check.plan ? `Sigue tu plan: ${d.page.check.planTitle}.` : `Receta sugerida. Tu plan pedía: ${d.page.check.planTitle}. Faltó: ${d.page.check.missing.join(", ") || "ingredientes"}.` });
         if (!d.page.meals.length) blocks.push({ t: "p", text: "Día sin cocina en casa." });
         for (const m of d.page.meals) {
           blocks.push({ t: "h2", text: `${m.name}: ${m.title}` });
@@ -1097,7 +1128,7 @@ class App {
       m.items.forEach((i) => ing.push([d.week, d.page.day, m.name, i.name, i.label || fmtQty(Number(i.qty), i.unit), stLabel(i.state)]));
       m.steps.forEach((t, k) => stp.push([d.week, d.page.day, m.name, k + 1, t]));
     }
-    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }, { name: "Cobertura", rows: [["Producto", "Días usado", "Detalle"], ...this.coverage(this.cookAll || list, month)], widths: [40, 12, 60] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }, { name: "Validación", rows: [["Día", "Plato del plan", "Resultado", "Faltante"], ...this.planCheck(list)], widths: [14, 40, 16, 60] }, { name: "Cobertura", rows: [["Producto", "Días usado", "Detalle"], ...this.coverage(this.cookAll || list, month)], widths: [40, 12, 60] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   }
 
   // ---------- PRODUCTS ----------

@@ -63,16 +63,29 @@ export function suggestWeek(a) {
   const proteins = {};
   const used = new Map();
   const bump = (n) => used.set(n, (used.get(n) || 0) + 1);
+  const checks = wk.days.map((d, i) => {
+    if (daysOn[i] === false || d.free) return null;
+    if (picks[i]) return { plan: true, planTitle: picks[i].title, missing: [] };
+    const pr = plan.proteins[d.protein];
+    const missing = [];
+    if (pr && !ctx.direct(pr.name)) missing.push(`${pr.name} (proteína)`);
+    const vegMiss = (d.veg || []).filter((v) => !ctx.has(v));
+    const vegOk = (d.veg || []).length - vegMiss.length >= Math.ceil((d.veg || []).length / 2);
+    missing.push(...vegMiss.map((v) => `${v} (verdura)`));
+    const fatMiss = (d.fats || []).filter((f) => !ctx.has(f.name)).map((f) => `${f.name} (grasa)`);
+    missing.push(...fatMiss);
+    return { plan: !(pr && !ctx.direct(pr.name)) && vegOk, planTitle: d.title, missing };
+  });
   const days = wk.days.map((d, i) => {
     if (daysOn[i] === false || d.free || picks[i]) return d;
     const pr = plan.proteins[d.protein];
-    if (pr && ctx.direct(pr.name)) { bump(pr.name); return d; }
+    if (checks[i] && checks[i].plan) { if (pr) bump(pr.name); return d; }
     return null;
   });
   let creamUsed = false;
   const decorate = (d, i) => {
     if (d.free || picks[i] || daysOn[i] === false) return d;
-    const out = { ...d };
+    const out = { ...d, check: checks[i] };
     const n = (week - 1) * 7 + i;
     if (ctx.carbs.length) out.carb = ctx.carbs[n % ctx.carbs.length];
     if (ctx.ajoPolvo && n % 3 === 1) out.cook = (out.cook || "").replace(/\bajo\b/i, ctx.ajoPolvo.toLowerCase());
