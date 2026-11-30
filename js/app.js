@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.11.1";
+const APP_VERSION = "1.12.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -23,12 +23,12 @@ class App {
     this.stores = [];
     this.tab = "list";
     this.month = "";
-    this.week = 1;
+    this.week = "all";
     this.filter = "pending";
     this.priceProduct = null;
     this.search = "";
     this.listSearch = "";
-    this.grouped = false;
+    this.grouped = true;
     this.waitingWorker = null;
     this.root = document.getElementById("view");
     this.ready = false;
@@ -43,7 +43,7 @@ class App {
     const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     const months = this.months();
     this.month = months.includes(this.month) ? this.month : months.includes(ym) ? ym : months[months.length - 1] || ym;
-    this.week = this.month === ym ? Math.min(4, Math.ceil(d.getDate() / 7)) : 1;
+    this.week = "all";
   }
 
   /**
