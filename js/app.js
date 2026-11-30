@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.10.1";
+const APP_VERSION = "1.11.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -196,14 +196,22 @@ class App {
   /**
    * Show a short message at the bottom.
    * @param {string} msg Text.
+   * @param {{label:string,fn:Function}|null} [action] Optional button (e.g. Deshacer).
    * @returns {void}
    */
-  toast(msg) {
+  toast(msg, action = null) {
     const t = document.getElementById("toast");
     t.textContent = msg;
+    t.classList.toggle("act", !!action);
+    if (action) {
+      const b = document.createElement("button");
+      b.textContent = action.label;
+      b.onclick = () => { t.classList.remove("show"); action.fn(); };
+      t.append(" ", b);
+    }
     t.classList.add("show");
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => t.classList.remove("show"), 2800);
+    this.toastTimer = setTimeout(() => t.classList.remove("show"), action ? 7000 : 2800);
   }
 
   /**
@@ -297,6 +305,8 @@ class App {
     this.root.querySelectorAll("[data-check]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); this.toggleItem(Number(b.dataset.check)); }));
     this.root.querySelectorAll("[data-buy]").forEach((b) => (b.onclick = () => this.openBuy(this.items.find((i) => i.id === Number(b.dataset.buy)))));
     document.getElementById("grp-toggle").onclick = () => { this.grouped = !this.grouped; this.render(); };
+    this.root.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); this.removeItems([this.items.find((i) => i.id === Number(b.dataset.rm))]); }));
+    this.root.querySelectorAll("[data-grm]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); this.removeItems(this.itemsOfGroup(b.dataset.grm)); }));
     this.root.querySelectorAll("[data-gcheck]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); this.toggleGroup(b.dataset.gcheck); }));
     this.root.querySelectorAll("[data-gbuy]").forEach((b) => (b.onclick = () => this.openGroup(b.dataset.gbuy)));
     document.getElementById("add-item").onclick = () => this.openAddToList();
@@ -346,6 +356,7 @@ class App {
         <div class="sub"><b>${esc(fmtQty(g.qty, g.unit))}</b> en total${g.items.length > 1 ? ` (${g.items.length} entradas)` : ""}${notes}</div>
       </div>
       <div class="price">${last ? fmtMoney(last.unitPrice) + "<small>/" + unitLabel(last.unit) + "</small>" : ""}</div>
+      <button class="x" data-grm="${esc(g.key)}" aria-label="quitar de la lista">✕</button>
     </div>`;
   }
 
@@ -403,7 +414,26 @@ class App {
         <div class="sub">${esc(fmtQty(i.qty, i.unit))}${orig ? ` · <span class="swap">↔ en lugar de ${esc(orig.name)}</span>` : ""}${i.note ? ` · <span class="warn">⚠ ${esc(i.note)}</span>` : ""}</div>${tip}
       </div>
       <div class="price">${last ? fmtMoney(last.total) + "<br><small>" + esc(fmtQty(last.qty, last.unit)) + " · " + fmtMoney(last.unitPrice) + "/" + unitLabel(last.unit) + "</small>" : ""}</div>
+      <button class="x" data-rm="${i.id}" aria-label="quitar de la lista">✕</button>
     </div>`;
+  }
+
+  /**
+   * Remove items from the shopping list with a short "Deshacer" window.
+   * @param {object[]} items List items to remove.
+   * @returns {Promise<void>}
+   */
+  async removeItems(items) {
+    items = items.filter(Boolean);
+    if (!items.length) return;
+    const name = this.pmap.get(items[0].productId)?.name || "ítem";
+    for (const it of items) await this.db.del("items", it.id);
+    await this.refresh();
+    this.render();
+    this.toast(`Quitado: ${name}${items.length > 1 ? ` (${items.length})` : ""}`, {
+      label: "Deshacer",
+      fn: async () => { for (const it of items) await this.db.put("items", it); await this.refresh(); this.render(); },
+    });
   }
 
   /**
