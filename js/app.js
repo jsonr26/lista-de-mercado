@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.10.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -402,7 +402,7 @@ class App {
         <div class="name">${esc(p.name)} ${week}</div>
         <div class="sub">${esc(fmtQty(i.qty, i.unit))}${orig ? ` · <span class="swap">↔ en lugar de ${esc(orig.name)}</span>` : ""}${i.note ? ` · <span class="warn">⚠ ${esc(i.note)}</span>` : ""}</div>${tip}
       </div>
-      <div class="price">${last ? fmtMoney(last.unitPrice) + "<small>/" + unitLabel(last.unit) + "</small><br><small>pagaste " + fmtMoney(last.total) + "</small>" : ""}</div>
+      <div class="price">${last ? fmtMoney(last.total) + "<br><small>" + esc(fmtQty(last.qty, last.unit)) + " · " + fmtMoney(last.unitPrice) + "/" + unitLabel(last.unit) + "</small>" : ""}</div>
     </div>`;
   }
 
@@ -1193,7 +1193,7 @@ class App {
     }).sort((a, b) => b.last.date.localeCompare(a.last.date));
     this.root.innerHTML = bought.length ? bought.map(({ p, last, prev, n }) => `
       <div class="row" data-pp="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${n} registro${n > 1 ? "s" : ""} · ${last.quote ? "cotización · " : ""}${esc(this.storeName(last.storeId))} · ${last.date}</div></div>
-      <div class="price">${fmtMoney(last.unitPrice)}<small>/${unitLabel(last.unit)}</small><br>${prev ? deltaBadge(pctChange(last.unitPrice, prev.unitPrice)) : ""}</div></div>`).join("")
+      <div class="price">${fmtMoney(last.total)}<br><small>${esc(fmtQty(last.qty, last.unit))} · ${fmtMoney(last.unitPrice)}/${unitLabel(last.unit)}</small><br>${prev ? deltaBadge(pctChange(last.unitPrice, prev.unitPrice)) : ""}</div></div>`).join("")
       : `<p class="empty">Aún no hay precios. Toca un ítem de la lista para registrar su compra, o usa el botón de abajo para guardar un precio.</p>`;
     this.root.insertAdjacentHTML("beforeend", `<button class="fab" id="add-quote">＋ Registrar precio</button>`);
     document.getElementById("add-quote").onclick = () => this.openQuote();
