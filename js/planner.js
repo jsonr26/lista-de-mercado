@@ -42,6 +42,13 @@ export function adultEq(cfg) {
  * @returns {Array<{name:string,qty:number,unit:string,cat:string}>} Raw (unrounded) ingredients.
  */
 export function planDay(day, plan, cfg) {
+  if (day.meals) {
+    const rmap = new Map((plan.recipes || []).map((r) => [r.id, r]));
+    return Object.values(day.meals).map((id) => rmap.get(id)).filter(Boolean).flatMap((r) => {
+      const k = adultEq(cfg) / r.servings;
+      return r.ingredients.map((i) => ({ name: i.name, qty: i.qty * k, unit: i.unit, cat: i.cat }));
+    });
+  }
   if (day.free || !day.protein) return [];
   const out = [], meals = cfg.comboMeals, eq = adultEq(cfg);
   const pr = plan.proteins[day.protein];

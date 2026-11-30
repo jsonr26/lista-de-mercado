@@ -8,7 +8,7 @@ import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.16.1";
+const APP_VERSION = "1.17.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -804,7 +804,7 @@ class App {
       ${[1, 2, 3, 4].map((w) => `<div class="row"><div class="grow"><div class="name">Semana ${w} del mes</div><select class="g-week" data-w="${w}">${weekOpts(w)}</select></div><label class="chk"><input class="g-away" data-w="${w}" type="checkbox">fuera de casa</label></div>`).join("")}
       <p class="sub">Días que cocinas en casa:</p>
       <div class="seg small" id="g-days">${DAYS.map((d, i) => `<button class="on" data-d="${i}">${d}</button>`).join("")}</div>
-      ${plan.recipes && plan.recipes.length ? `<label>Recetas del plan económico por semana (${plan.recipes.length} disponibles)<select id="g-rec">${[0, 1, 2, 3].map((n) => `<option ${n === 1 ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}
+      ${plan.recipes && plan.recipes.filter((r) => !r.planMeal).length ? `<label>Recetas del plan económico por semana (${plan.recipes.filter((r) => !r.planMeal).length} disponibles)<select id="g-rec">${[0, 1, 2, 3].map((n) => `<option ${n === 1 ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}
       <label class="chk wide"><input id="g-cheap" type="checkbox"> Usar la alternativa más barata cuando ya conozca su precio</label>
       <div class="btns"><button class="primary" id="g-go">Generar lista del mes</button></div>
       ${files}`;
@@ -896,11 +896,11 @@ class App {
     for (const i of old) await this.db.del("items", i.id);
     let total = 0, swapped = 0, flagged = 0, cursor = 0, used = 0;
     const menu = { key: "menu-" + opts.month, value: { weekMap: opts.weekMap, away: opts.away, days: opts.days, picks: {} } };
-    const recipes = plan.recipes || [];
+    const recipes = (plan.recipes || []).filter((r) => !r.planMeal);
     for (let w = 1; w <= 4; w++) {
       if (opts.away[w - 1]) continue;
       const picks = {};
-      if (recipes.length) for (const slot of RECIPE_SLOTS[opts.recipesPerWeek || 0]) if (opts.days[slot]) { picks[slot] = recipes[cursor++ % recipes.length]; used++; }
+      if (recipes.length) for (const slot of RECIPE_SLOTS[opts.recipesPerWeek || 0]) if (opts.days[slot] && !plan.weeks[opts.weekMap[w - 1] - 1].days[slot].meals) { picks[slot] = recipes[cursor++ % recipes.length]; used++; }
       menu.value.picks[w] = Object.fromEntries(Object.entries(picks).map(([k, r]) => [k, r.id]));
       for (const line of planWeek(plan.weeks[opts.weekMap[w - 1] - 1], opts.days, plan, cfg, picks)) {
         let p = await this.ensureProduct(line), from;
@@ -1009,7 +1009,7 @@ class App {
       if (menu.away[w - 1]) continue;
       const planWeek = menu.weekMap[w - 1] || w;
       const picks = {};
-      for (let i = 0; i < 7; i++) { const r = rmap.get((menu.picks[w] || {})[i]); if (r && r.ingredients.every((x) => resolve(x.name).state === "comprado")) picks[i] = r; }
+      for (let i = 0; i < 7; i++) { const r = rmap.get((menu.picks[w] || {})[i]); if (r && !(plan.weeks[planWeek - 1].days[i] || {}).meals && r.ingredients.every((x) => resolve(x.name).state === "comprado")) picks[i] = r; }
       const sg = suggestWeek({ plan, week: w, planWeek, daysOn: menu.days, picks, ctx: ctxBase });
       const plan2 = { ...plan, proteins: { ...plan.proteins, ...sg.proteins } };
             for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i] }) });

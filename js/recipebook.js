@@ -278,6 +278,30 @@ function recipeSteps(r, resolve) {
 }
 
 /**
+ * Build a day whose plan gives a different recipe for breakfast, lunch and dinner.
+ * @param {object} a Same inputs as buildDay.
+ * @param {object} day Plan day with `meals: {desayuno, almuerzo, cena}` recipe ids.
+ * @param {string} note Page note.
+ * @param {object|null} check Plan check of the day.
+ * @returns {{day:string,title:string,meals:object[],note:string,check:object|null}} Day page.
+ */
+function mealDay(a, day, note, check) {
+  const { plan, cfg, resolve } = a;
+  const rmap = new Map((plan.recipes || []).map((r) => [r.id, r]));
+  const SLOTS = [["desayuno", "Desayuno", "primera comida, entre 7 y 9 am"], ["almuerzo", "Almuerzo", ""], ["cena", "Cena", "última comida, antes de las 7 pm"]];
+  const meals = SLOTS.map(([key, name, time]) => {
+    const r = rmap.get(day.meals[key]);
+    if (!r) return { key, name, time, title: "Sin receta en el plan", portions: [], items: [], steps: ["El plan no trae receta para esta comida."] };
+    const k = adultEq(cfg) / r.servings;
+    const items = r.ingredients.map((i) => { const x = resolve(i.name); return { name: x.name, qty: nice(i.qty * k, i.unit), unit: i.unit, state: x.state }; });
+    const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `${factor(p, cfg) === 1 ? "1 porción" : `${factor(p, cfg)} porción`} de la receta` }));
+    const plate = plateOf((cfg.people.find((x) => !x.child) || cfg.people[0]).name, [{ k: "veg", frac: 0.5, label: "Verduras o ensalada que acompañen" }, { k: "prot", frac: 0.25, label: `1 porción de ${r.title}` }]);
+    return { key, name, time, title: r.title, portions, items, plate, steps: r.steps && r.steps.length ? r.steps : recipeSteps(r, resolve) };
+  });
+  return { day: day.day, title: day.title, meals, note, check };
+}
+
+/**
  * Build the whole recipe book page for one day: three meals (the plan says 3 meals a day, no snacks), each one a plate of the day's combination.
  * @param {{plan:object,cfg:object,week:number,dayIdx:number,planWeek:number,pick:object|null,resolve:Function,daysOn:boolean,dayObj?:object}} a Inputs; `resolve(name)` returns {name,state}.
  * @returns {{day:string,title:string,meals:object[],note:string,check:object|null}} Day page.
@@ -290,6 +314,7 @@ export function buildDay(a) {
   const note = kid ? "Porción del niño calculada con el factor de tu plan: confírmala con su pediatra." : "";
   const check = a.dayObj ? a.dayObj.check || null : null;
   if (a.daysOn === false) return { day: day0.day, title: "Día sin cocina en casa", meals: [], note, check };
+  if (day0.meals) return mealDay(a, day0, note, check);
   const has = (n) => resolve(n).state === "comprado";
   const day = { ...day0, veg: (day0.veg || []).filter(has), fats: (day0.fats || []).filter((f) => has(f.name)) };
   const pick = a.pick && a.pick.ingredients.every((i) => has(i.name)) ? a.pick : null;

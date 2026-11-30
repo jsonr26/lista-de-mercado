@@ -63,8 +63,21 @@ export function suggestWeek(a) {
   const proteins = {};
   const used = new Map();
   const bump = (n) => used.set(n, (used.get(n) || 0) + 1);
+  const rmap = new Map((plan.recipes || []).map((r) => [r.id, r]));
+  /** Check a day that carries one recipe per meal: which ingredients were not bought. */
+  const mealCheck = (d) => {
+    const recs = Object.values(d.meals).map((id) => rmap.get(id)).filter(Boolean);
+    const ings = recs.flatMap((r) => r.ingredients);
+    const miss = (i) => !(i.cat === "Proteínas" ? ctx.direct(i.name) : ctx.has(i.name));
+    const missing = [...new Set(ings.filter(miss).map((i) => i.name))];
+    const protMiss = ings.some((i) => i.cat === "Proteínas" && miss(i));
+    const others = ings.filter((i) => i.cat !== "Proteínas");
+    const otherMiss = others.filter(miss).length;
+    return { plan: !protMiss && otherMiss * 2 < Math.max(1, others.length), planTitle: recs.map((r) => r.title).join(" / "), missing, ref: `Plan nutricional · Semana ${planWeek} (${wk.theme}) · ${d.day}` };
+  };
   const checks = wk.days.map((d, i) => {
     if (daysOn[i] === false || d.free) return null;
+    if (d.meals) return mealCheck(d);
     if (picks[i]) return { plan: true, planTitle: picks[i].title, missing: [], ref: `Receta de «Cocina Real para Todos»: ${picks[i].title}` };
     const pr = plan.proteins[d.protein];
     const missing = [];
@@ -77,7 +90,7 @@ export function suggestWeek(a) {
     return { plan: !(pr && !ctx.direct(pr.name)) && vegOk, planTitle: d.title, missing, ref: `Plan nutricional · Semana ${planWeek} (${wk.theme}) · ${d.day}` };
   });
   const days = wk.days.map((d, i) => {
-    if (daysOn[i] === false || d.free || picks[i]) return d;
+    if (daysOn[i] === false || d.free || picks[i] || d.meals) return d;
     const pr = plan.proteins[d.protein];
     if (checks[i] && checks[i].plan) { if (pr) bump(pr.name); return d; }
     return null;
