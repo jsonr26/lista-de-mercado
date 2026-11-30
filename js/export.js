@@ -62,8 +62,8 @@ function pdfStr(s) {
   return s.replace(/[\\()]/g, (c) => "\\" + c).replace(/[^\x20-\x7e]/g, (c) => "\\" + c.charCodeAt(0).toString(8).padStart(3, "0"));
 }
 
-const PLATE_COL = { veg: [0.56, 0.78, 0.45], prot: [0.85, 0.45, 0.35], fat: [0.97, 0.80, 0.30] };
-const PLATE_NAME = { veg: "Verduras", prot: "Proteína", fat: "Grasa saludable" };
+const PLATE_COL = { carb: [0.80, 0.68, 0.48], veg: [0.56, 0.78, 0.45], prot: [0.85, 0.45, 0.35], fat: [0.97, 0.80, 0.30] };
+const PLATE_NAME = { carb: "Cereal integral", veg: "Verduras", prot: "Proteína", fat: "Grasa saludable" };
 
 /**
  * Draw a plate seen from above: a round plate split in sectors, with the legend of what goes in each part.
@@ -98,7 +98,7 @@ function drawPlate(b, pages, getY, setY, newPage, M, W) {
   for (const p of b.parts) {
     ly -= 16;
     out.push(`${(PLATE_COL[p.k] || [0.7, 0.7, 0.7]).join(" ")} rg ${lx} ${ly - 2} 9 9 re f`);
-    const frac = p.frac === 0.5 ? "1/2" : p.frac === 0.25 ? "1/4" : "";
+    const frac = Math.abs(p.frac - 0.5) < 0.02 ? "1/2" : Math.abs(p.frac - 0.25) < 0.02 ? "1/4" : Math.abs(p.frac - 1 / 3) < 0.02 ? "1/3" : Math.round(p.frac * 100) + " %";
     const lines = wrap(latin(`${PLATE_NAME[p.k]} (${frac} del plato): ${p.label}`), 9, W - M - lx - 16, false);
     lines.forEach((ln, i) => { out.push(`BT /F1 9 Tf 0 0 0 rg ${lx + 14} ${ly - i * 11} Td (${pdfStr(ln)}) Tj ET`); });
     ly -= (lines.length - 1) * 11;

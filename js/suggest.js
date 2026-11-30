@@ -1,0 +1,84 @@
+/** Menu suggestions: builds plan-style days from what was actually bought, without repeating dishes in a week (pure logic, no DOM). */
+
+import { kindOf } from "./recipebook.js";
+
+/** Cooking variants per protein kind: phrase for the title and the plan-style cook text (method · seasonings). */
+const VARIANTS = {
+  ave: [["al horno con", "Horno 190°C · limón + ajo + romero"], ["a la plancha con", "Plancha · ajo + páprika + comino"], ["en freidora de aire con", "Airfryer 180°C · orégano + limón + ajo"], ["al curry suave con", "Sartén · curry + cúrcuma + ajo"], ["en hebras con", "Hervido · cebolla + ajo + cilantro"]],
+  res: [["a la plancha con", "Plancha · ajo + pimienta + romero"], ["al salteado con", "Sartén fuego alto · ajo + jengibre + limón"], ["al horno con", "Horno 200°C · ajo + mostaza + tomillo"]],
+  molida: [["al salteado con", "Sartén · ajo + comino + páprika"], ["en guiso con", "Sartén · cebolla + orégano + ajo"], ["en cazuela con", "Sartén · ajo + cúrcuma + cilantro"]],
+  pescado: [["al horno con", "Horno 190°C · limón + eneldo + ajo"], ["a la plancha con", "Plancha · ajo + limón + perejil"], ["al vapor con", "Vapor · jengibre + limón"]],
+  marisco: [["al ajillo con", "Sartén fuego alto · ajo + limón + perejil"], ["con páprika y", "Sartén fuego alto · páprika + ajo + limón"]],
+  cerdo: [["a la plancha con", "Plancha · ajo + pimienta + orégano"], ["al horno con", "Horno 190°C · ajo + romero + limón"]],
+  huevo: [["en sartén con", "Sartén tapado · ajo + páprika"]],
+};
+
+/**
+ * Pick items from a list by rotation, skipping none.
+ * @param {string[]} arr Source list.
+ * @param {number} start Rotation start.
+ * @param {number} n How many items.
+ * @returns {string[]} Chosen items (no repeats).
+ */
+function rotate(arr, start, n) {
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < n; i++) out.push(arr[(start + i) % arr.length]);
+  return out;
+}
+
+/**
+ * Build the 7 days of a week from the plan days when their protein was bought, and from bought items otherwise.
+ * @param {{plan:object,week:number,planWeek:number,daysOn:boolean[],picks:object,ctx:{direct:Function,alts:Function,vegs:string[],fats:string[]}}} a Inputs; ctx.direct(name) tells if the plan item itself was bought, ctx.alts(name) lists bought alternatives.
+ * @returns {{days:object[],proteins:object}} Days in plan shape (suggested ones have `suggested:true`) and extra protein records they need.
+ */
+export function suggestWeek(a) {
+  const { plan, week, planWeek, daysOn, picks, ctx } = a;
+  const wk = plan.weeks[planWeek - 1];
+  const fatDef = new Map();
+  for (const w of plan.weeks) for (const d of w.days) for (const f of d.fats || []) if (!fatDef.has(f.name)) fatDef.set(f.name, f);
+  const low = (t) => t.toLowerCase();
+  const fatOf = (n) => {
+    const f = [...fatDef.values()].find((x) => low(n).includes(low(x.name)) || low(x.name).includes(low(n)));
+    if (f) return { ...f, name: n };
+    if (/aguacate/i.test(n)) return { name: n, qty: 0.5, unit: "u", cat: "Grasas y semillas" };
+    if (/aceite/i.test(n)) return { name: n, qty: 10, unit: "ml", cat: "Grasas y semillas" };
+    return { name: n, qty: 15, unit: "g", cat: "Grasas y semillas" };
+  };
+  const cands = [];
+  const seen = new Set();
+  for (const [key, pr] of Object.entries(plan.proteins)) {
+    for (const nm of ctx.alts(pr.name)) {
+      if (seen.has(nm)) continue;
+      seen.add(nm);
+      cands.push({ key: "sug:" + nm, name: nm, per100: pr.per100, yield: pr.yield, cat: pr.cat, unitsPerAdult: pr.unitsPerAdult, kind: kindOf(nm), planKey: key });
+    }
+  }
+  const proteins = {};
+  const used = new Map();
+  const bump = (n) => used.set(n, (used.get(n) || 0) + 1);
+  const days = wk.days.map((d, i) => {
+    if (daysOn[i] === false || d.free || picks[i]) return d;
+    const pr = plan.proteins[d.protein];
+    if (pr && ctx.direct(pr.name)) { bump(pr.name); return d; }
+    return null;
+  });
+  return {
+    days: days.map((d, i) => {
+      if (d) return d;
+      const meat = cands.filter((c) => c.kind !== "huevo");
+      const pool = meat.length ? meat : cands;
+      if (!pool.length) return wk.days[i];
+      const best = pool.map((c) => ({ c, n: used.get(c.name) || 0 })).sort((x, y) => x.n - y.n || ((pool.indexOf(x.c) - i - week + 99 * pool.length) % pool.length) - ((pool.indexOf(y.c) - i - week + 99 * pool.length) % pool.length))[0].c;
+      const times = used.get(best.name) || 0;
+      bump(best.name);
+      const vars = VARIANTS[best.kind] || VARIANTS.ave;
+      const [phrase, cook] = vars[(times + week - 1) % vars.length];
+      const vegs = rotate(ctx.vegs, i * 2 + (week - 1) * 3, Math.min(3, ctx.vegs.length));
+      const fats = rotate(ctx.fats.filter((n) => /aceite/i.test(n)).concat(rotate(ctx.fats.filter((n) => !/aceite/i.test(n)), i + week, 1)), 0, 2).map((n) => { return fatOf(n); });
+      proteins[best.key] = { name: best.name, per100: best.per100, yield: best.yield, cat: best.cat, ...(best.unitsPerAdult ? { unitsPerAdult: best.unitsPerAdult } : {}) };
+      const short = best.name.replace(/\s*\(.*\)/, "");
+      return { day: wk.days[i].day, title: `${short} ${phrase} ${vegs.slice(0, 2).join(" y ")}`.trim(), veg: vegs, protein: best.key, fats, cook, suggested: true };
+    }),
+    proteins,
+  };
+}

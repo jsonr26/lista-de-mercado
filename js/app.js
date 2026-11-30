@@ -4,10 +4,11 @@ import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { buildDay } from "./recipebook.js";
+import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.13.2";
+const APP_VERSION = "1.14.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -931,14 +932,14 @@ class App {
     const bought = new Set(this.purchases.filter((p) => !p.quote && p.month === month).flatMap((p) => [p.productId, p.forProductId].filter(Boolean)));
     const listed = new Map();
     for (const i of this.items.filter((x) => x.month === month)) listed.set(i.substituteOf || i.productId, i.productId);
-    const words = (t) => fold(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["del", "las", "los", "por"].includes(w));
+    const words = (t) => fold(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["del", "las", "los", "por"].includes(w)).map((w) => (w.length > 4 ? w.replace(/(es|s)$/, "") : w));
     const find = (name) => {
       const n = fold(name), tk = words(name);
       return this.products.find((p) => fold(p.name) === n || (p.aliases || []).some((a) => fold(a) === n))
         || this.products.find((p) => fold(p.name).includes(n) || n.includes(fold(p.name)))
         || (tk.length ? this.products.find((p) => { const pw = words(p.name); return tk.every((w) => pw.includes(w)); }) : null);
     };
-    return (name) => {
+    const resolve = (name) => {
       const p = find(name);
       if (!p) return { name, state: "falta" };
       if (bought.has(p.id)) return { name: p.name, state: "comprado" };
@@ -948,6 +949,10 @@ class App {
       if (bought.has(used.id)) return { name: used.name, state: "comprado" };
       return { name: used.name, state: listed.has(p.id) ? "en lista" : "falta" };
     };
+    resolve.direct = (name) => { const p = find(name); return !!p && bought.has(p.id); };
+    resolve.alts = (name) => { const p = find(name); if (!p) return []; return [p.id, ...(p.subs || [])].filter((id) => bought.has(id)).map((id) => this.pmap.get(id)?.name).filter(Boolean); };
+    resolve.boughtOf = (cat) => this.products.filter((p) => p.category === cat && bought.has(p.id)).map((p) => p.name);
+    return resolve;
   }
 
   /**
@@ -962,13 +967,18 @@ class App {
     const resolve = this.cookResolver(month);
     const rmap = new Map((plan.recipes || []).map((r) => [r.id, r]));
     const out = [];
+    const plainName = (n) => n.replace(/\s*\(.*\)/, "");
+    const vegs = [...new Set(resolve.boughtOf("Verduras").filter((n) => !/cebolla|ajo|tomate$|papa/i.test(n)).map(plainName))];
+    const fats = [...new Set(resolve.boughtOf("Grasas y semillas"))];
     for (let w = 1; w <= 4; w++) {
       if (menu.away[w - 1]) continue;
       const planWeek = menu.weekMap[w - 1] || w;
-      for (let i = 0; i < 7; i++) {
-        const pick = rmap.get((menu.picks[w] || {})[i]) || null;
-        out.push({ week: w, idx: i, page: buildDay({ plan, cfg, week: w, dayIdx: i, planWeek, pick, resolve, daysOn: menu.days[i] !== false }) });
-      }
+      const picks = {};
+      for (let i = 0; i < 7; i++) { const r = rmap.get((menu.picks[w] || {})[i]); if (r && r.ingredients.every((x) => resolve(x.name).state === "comprado")) picks[i] = r; }
+      const sg = suggestWeek({ plan, week: w, planWeek, daysOn: menu.days, picks, ctx: { direct: resolve.direct, alts: resolve.alts, vegs, fats } });
+      const plan2 = { ...plan, proteins: { ...plan.proteins, ...sg.proteins } };
+      const usedBf = new Set();
+      for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i], usedBf }) });
     }
     return out;
   }
