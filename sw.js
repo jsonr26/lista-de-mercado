@@ -1,5 +1,5 @@
 /** Service worker: caches the app shell for offline use and applies updates on demand. */
-const VERSION = "1.11.0";
+const VERSION = "1.11.1";
 const CACHE = "mercado-" + VERSION;
 const SHELL = ["./", "index.html", "styles.css", "manifest.webmanifest", "lib/zxing.min.js", "js/app.js", "js/db.js", "js/util.js", "js/scanner.js", "js/backup.js", "js/planner.js", "data/sustitutos.json", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
@@ -19,8 +19,15 @@ self.addEventListener("message", (e) => {
 });
 
 self.addEventListener("fetch", (e) => {
-  /** Serve same-origin files cache-first; let API calls (Open Food Facts, GitHub) go to the network. */
+  /** Same-origin files: network first (always fresh when online), cache as offline fallback. API calls go straight to the network. */
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request)));
+  e.respondWith(
+    fetch(e.request, { cache: "no-cache" })
+      .then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+        return res;
+      })
+      .catch(() => caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || caches.match("index.html"))),
+  );
 });

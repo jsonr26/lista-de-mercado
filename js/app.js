@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.11.0";
+const APP_VERSION = "1.11.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -1458,7 +1458,8 @@ class App {
    */
   async registerWorker() {
     if (!("serviceWorker" in navigator)) return;
-    this.reg = await navigator.serviceWorker.register("sw.js");
+    this.reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+    this.reg.update().catch(() => {});
     const onWaiting = (w) => { this.waitingWorker = w; document.getElementById("update-bar").hidden = false; };
     if (this.reg.waiting) onWaiting(this.reg.waiting);
     this.reg.addEventListener("updatefound", () => {
