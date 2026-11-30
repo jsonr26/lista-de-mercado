@@ -294,15 +294,20 @@ function pickBreakfast(opts, seed) {
  * @returns {{day:string,title:string,meals:object[],note:string}} Day page.
  */
 export function buildDay(a) {
-  const { plan, cfg, week, dayIdx, pick, resolve } = a;
+  const { plan, cfg, week, dayIdx, resolve } = a;
   const wk = plan.weeks[(a.planWeek || week) - 1];
-  const day = wk.days[dayIdx];
+  const day0 = wk.days[dayIdx];
   const kid = cfg.people.some((p) => p.child);
   const note = kid ? "Porción del niño calculada con el factor de tu plan: confírmala con su pediatra." : "";
-  if (a.daysOn === false) return { day: day.day, title: "Día sin cocina en casa", meals: [], note };
-  const veg0 = (day.veg || []).find((v) => !GREENS.test(v) || /espinaca/i.test(v)) || (day.veg || [])[0];
-  const bf = pickBreakfast(breakfasts(cfg, resolve, veg0 && /espinaca|kale|acelga|champi|calabac|brócoli|brocoli|pimentón|pimenton|tomate/i.test(veg0) ? veg0 : "Espinaca"), (week - 1) * 7 + dayIdx);
-  const meals = [{ key: "desayuno", name: "Desayuno", title: bf.title, portions: bf.portions, items: bf.items, steps: bf.steps }];
+  if (a.daysOn === false) return { day: day0.day, title: "Día sin cocina en casa", meals: [], note };
+  const has = (n) => resolve(n).state === "comprado";
+  const day = { ...day0, veg: (day0.veg || []).filter(has), fats: (day0.fats || []).filter((f) => has(f.name)) };
+  const pick = a.pick && a.pick.ingredients.every((i) => has(i.name)) ? a.pick : null;
+  const none = (key, name, why) => ({ key, name, title: "Sin ingredientes comprados", portions: [], items: [], steps: [why] });
+  const veg0 = day.veg.find((v) => !GREENS.test(v) || /espinaca/i.test(v)) || day.veg[0];
+  const opts = breakfasts(cfg, resolve, veg0 && /espinaca|kale|acelga|champi|calabac|brócoli|brocoli|pimentón|pimenton|tomate/i.test(veg0) ? veg0 : "Espinaca").filter((o) => o.items.every((i) => i.state === "comprado"));
+  const bf = opts.length ? pickBreakfast(opts, (week - 1) * 7 + dayIdx) : null;
+  const meals = [bf ? { key: "desayuno", name: "Desayuno", title: bf.title, portions: bf.portions, items: bf.items, steps: bf.steps } : none("desayuno", "Desayuno", "Con lo que has comprado no se completa ningún desayuno de la app (huevo, yogur o queso con verdura o fruta).")];
   if (day.free) {
     const guide = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `~${Math.round(proteinPerMeal(p, cfg))} g de proteína + verduras en media porción del plato + una grasa saludable` }));
     for (const [key, name] of [["almuerzo", "Almuerzo"], ["cena", "Cena"]]) meals.push({ key, name, title: "Plato libre", portions: guide, items: [], steps: ["Día libre: arma tu plato con la fórmula del plan (proteína + verduras + grasa).", "Usa lo que tengas comprado y mantén la proteína de la tabla."] });
@@ -316,6 +321,12 @@ export function buildDay(a) {
     meals.push({ key: "almuerzo", name: "Almuerzo", title: pick.title, portions, items, batch: cfg.comboMeals, steps: [...steps, "Reserva la mitad en recipientes para la cena."] });
     meals.push({ key: "cena", name: "Cena", title: pick.title + " (porción reservada)", portions, items: [], steps: ["Calienta la porción reservada 2 a 3 minutos en sartén o microondas, con un chorrito de agua.", "Acompaña con una porción de verduras frescas o ensalada."] });
     return { day: day.day, title: pick.title, meals, note };
+  }
+  const pr = plan.proteins[day.protein];
+  if (pr && !has(pr.name)) {
+    const why = `Falta la proteína de este día (${pr.name}) en tus compras.`;
+    meals.push(none("almuerzo", "Almuerzo", why), none("cena", "Cena", why));
+    return { day: day.day, title: day.title, meals, note };
   }
   const parts = plateParts(day, plan, cfg, resolve);
   const steps = plateSteps(day, plan, resolve);

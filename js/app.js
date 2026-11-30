@@ -7,7 +7,7 @@ import { buildDay } from "./recipebook.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.13.0";
+const APP_VERSION = "1.13.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -928,20 +928,24 @@ class App {
    * @returns {(name:string)=>{name:string,state:string}} Resolver for the recipe book.
    */
   cookResolver(month) {
-    const bought = new Set(this.purchases.filter((p) => !p.quote && p.month === month).map((p) => p.productId));
+    const bought = new Set(this.purchases.filter((p) => !p.quote && p.month === month).flatMap((p) => [p.productId, p.forProductId].filter(Boolean)));
     const listed = new Map();
     for (const i of this.items.filter((x) => x.month === month)) listed.set(i.substituteOf || i.productId, i.productId);
+    const words = (t) => fold(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["del", "las", "los", "por"].includes(w));
     const find = (name) => {
-      const n = fold(name);
+      const n = fold(name), tk = words(name);
       return this.products.find((p) => fold(p.name) === n || (p.aliases || []).some((a) => fold(a) === n))
-        || this.products.find((p) => fold(p.name).includes(n) || n.includes(fold(p.name)));
+        || this.products.find((p) => fold(p.name).includes(n) || n.includes(fold(p.name)))
+        || (tk.length ? this.products.find((p) => { const pw = words(p.name); return tk.every((w) => pw.includes(w)); }) : null);
     };
     return (name) => {
       const p = find(name);
       if (!p) return { name, state: "falta" };
+      if (bought.has(p.id)) return { name: p.name, state: "comprado" };
+      const sub = (p.subs || []).find((id) => bought.has(id));
+      if (sub) return { name: this.pmap.get(sub).name, state: "comprado" };
       const used = this.pmap.get(listed.get(p.id)) || p;
       if (bought.has(used.id)) return { name: used.name, state: "comprado" };
-      if (bought.has(p.id)) return { name: p.name, state: "comprado" };
       return { name: used.name, state: listed.has(p.id) ? "en lista" : "falta" };
     };
   }
@@ -992,7 +996,7 @@ class App {
       <ol class="steps">${m.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>`).join("");
     this.root.innerHTML = `
       <div class="btns"><button id="cook-back">← Planificar</button></div>
-      <p class="sub">Mes ${esc(this.monthLabel(month))}. Desayuno propuesto por la app (tu plan no lo trae); almuerzo y cena salen del plato del día. Los pasos son una guía general.</p>
+      <p class="sub">Mes ${esc(this.monthLabel(month))}. Solo incluye lo que ya compraste este mes: si falta la proteína o un ingrediente, el plato no se muestra. Desayuno propuesto por la app (tu plan no lo trae). Los pasos son una guía general.</p>
       <div class="seg small" id="ck-weeks">${weeks.map((w) => `<button class="${w === this.cookWeek ? "on" : ""}" data-w="${w}">Sem ${w}</button>`).join("")}</div>
       <div class="seg small" id="ck-days">${DAYS.map((d, i) => `<button class="${i === cur.idx ? "on" : ""}" data-d="${i}">${d}</button>`).join("")}</div>
       <h2>${esc(cur.page.day)} · ${esc(cur.page.title)}</h2>
