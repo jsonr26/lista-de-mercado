@@ -3,12 +3,12 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { buildDay } from "./recipebook.js";
+import { buildDay, carbDef } from "./recipebook.js";
 import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.14.0";
+const APP_VERSION = "1.15.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -970,15 +970,19 @@ class App {
     const plainName = (n) => n.replace(/\s*\(.*\)/, "");
     const vegs = [...new Set(resolve.boughtOf("Verduras").filter((n) => !/cebolla|ajo|tomate$|papa/i.test(n)).map(plainName))];
     const fats = [...new Set(resolve.boughtOf("Grasas y semillas"))];
+    const carbs = [...new Set([...resolve.boughtOf("Granos y cereales"), ...resolve.boughtOf("Frutas"), ...resolve.boughtOf("Tubérculos")].filter((n) => carbDef(n)))];
+    const named = (re) => resolve.boughtOf("Condimentos").concat(resolve.boughtOf("Lácteos y huevos")).find((n) => re.test(n)) || null;
+    const crema = resolve.boughtOf("Lácteos y huevos").filter((n) => /crema de leche/i.test(n));
+    const ctxBase = { direct: resolve.direct, alts: resolve.alts, vegs, fats, carbs, crema, protAll: resolve.boughtOf("Proteínas"), vinagre: named(/balsámico/i), ajoPolvo: named(/ajo en polvo/i) };
     for (let w = 1; w <= 4; w++) {
       if (menu.away[w - 1]) continue;
       const planWeek = menu.weekMap[w - 1] || w;
       const picks = {};
       for (let i = 0; i < 7; i++) { const r = rmap.get((menu.picks[w] || {})[i]); if (r && r.ingredients.every((x) => resolve(x.name).state === "comprado")) picks[i] = r; }
-      const sg = suggestWeek({ plan, week: w, planWeek, daysOn: menu.days, picks, ctx: { direct: resolve.direct, alts: resolve.alts, vegs, fats } });
+      const sg = suggestWeek({ plan, week: w, planWeek, daysOn: menu.days, picks, ctx: ctxBase });
       const plan2 = { ...plan, proteins: { ...plan.proteins, ...sg.proteins } };
-      const usedBf = new Set();
-      for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i], usedBf }) });
+      const usedBf = new Set(), usedSn = new Set();
+      for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i], usedBf, usedSn }) });
     }
     return out;
   }
@@ -993,6 +997,7 @@ class App {
     const cfg = await this.getCfg();
     const month = this.month || this.nextMonth();
     const pages = await this.cookPages(plan, cfg, month);
+    this.cookAll = pages;
     if (!pages.length) { this.root.innerHTML = `<p class="empty">No hay semanas con cocina en casa en este mes.</p><div class="btns"><button id="cook-back">← Planificar</button></div>`; this.root.querySelector("#cook-back").onclick = () => { this.cookOpen = false; this.render(); }; return; }
     this.cookWeek = pages.some((p) => p.week === this.cookWeek) ? this.cookWeek : pages[0].week;
     this.cookDay = this.cookDay ?? 0;
@@ -1002,7 +1007,7 @@ class App {
     const meals = cur.page.meals.map((m) => `
       <h3>${esc(m.name)} · ${esc(m.title)}</h3>
       ${m.portions.map((x) => `<div class="sub">${esc(x.who)}: ${esc(x.text)}</div>`).join("")}
-      ${m.items.length ? `<p class="sub">Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:</p>${m.items.map((i) => `<div class="row"><div class="grow">${esc(i.name)}${chip(i.state)}</div><div class="price">${esc(fmtQty(Number(i.qty), i.unit))}</div></div>`).join("")}` : ""}
+      ${m.items.length ? `<p class="sub">Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:</p>${m.items.map((i) => `<div class="row"><div class="grow">${esc(i.name)}${chip(i.state)}</div><div class="price">${esc(i.label || fmtQty(Number(i.qty), i.unit))}</div></div>`).join("")}` : ""}
       <ol class="steps">${m.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>`).join("");
     this.root.innerHTML = `
       <div class="btns"><button id="cook-back">← Planificar</button></div>
@@ -1026,6 +1031,29 @@ class App {
   }
 
   /**
+   * Tell, for every food bought this month, how many days it is used in the recipe book.
+   * @param {{week:number,idx:number,page:object}[]} pages All day pages of the month.
+   * @param {string} month List month.
+   * @returns {string[][]} Rows [product, days used, first use or reason].
+   */
+  coverage(pages, month) {
+    const text = pages.map((d) => ({ d, t: fold(d.page.meals.map((m) => [m.title, ...m.portions.map((x) => x.text), ...m.items.map((i) => i.name), ...m.steps].join(" ")).join(" ")) }));
+    const alias = { "sal refisal": /\bsal\b/, "pimienta molida alkosto": /pimienta/, "ajo nacional": /\bajo\b/, "vinagre balsamico": /balsamico/ };
+    const ids = [...new Set(this.purchases.filter((p) => !p.quote && p.month === month).map((p) => p.productId))];
+    const rows = [];
+    for (const id of ids) {
+      const p = this.pmap.get(id);
+      if (!p) continue;
+      if (/bolsa|esponja|fibra|paquete de|^ox/i.test(p.name) || p.category === "Suplementos") { rows.push([p.name, "0", "No es un alimento de cocina o no se identifica (revisa qué es)."]); continue; }
+      const re = alias[fold(p.name)];
+      const hits = text.filter((x) => (re ? re.test(x.t) : x.t.includes(fold(p.name))));
+      const first = hits[0];
+      rows.push([p.name, String(hits.length), first ? `Primera vez: semana ${first.d.week}, ${first.d.page.day}` : "No entró en el menú (sin cupo)."]);
+    }
+    return rows.sort((a, b) => Number(a[1]) - Number(b[1]) || a[0].localeCompare(b[0], "es"));
+  }
+
+  /**
    * Export day pages as a PDF or Excel file.
    * @param {{week:number,idx:number,page:object}[]} list Pages to export.
    * @param {string} month List month.
@@ -1040,8 +1068,8 @@ class App {
       const weeks = [...new Set(list.map((d) => d.week))];
       weeks.forEach((w) => {
         blocks.push({ t: "h1", text: `Semana ${w}: menú de la semana` });
-        const cell = (m) => (m ? (m.items.length || m.plate ? m.title : m.title) : "-");
-        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena"], widths: [52, 150, 150, 150], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) : "Fuera de casa"))]) });
+        const cell = (m) => (m ? m.title.replace(" (porción reservada)", " (reserva)") : "-");
+        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena", "Onces"], widths: [44, 110, 110, 110, 100], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena", "onces"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) : "Fuera de casa"))]) });
         blocks.push({ t: "gap" });
       });
       blocks.push({ t: "note", text: "Solo incluye ingredientes ya comprados. La cena es la porción reservada del almuerzo." });
@@ -1053,21 +1081,23 @@ class App {
           blocks.push({ t: "h2", text: `${m.name}: ${m.title}` });
           if (m.plate) blocks.push({ t: "plate", parts: m.plate.parts, who: m.plate.who });
           m.portions.forEach((x) => blocks.push({ t: "p", text: `${x.who}: ${x.text}` }));
-          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${fmtQty(Number(i.qty), i.unit)}` })); }
+          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${i.label || fmtQty(Number(i.qty), i.unit)}` })); }
           m.steps.forEach((t, k) => blocks.push({ t: "li", n: k + 1, text: t }));
           blocks.push({ t: "gap" });
         }
         if (d.page.note) blocks.push({ t: "note", text: d.page.note });
       });
+      const cov = this.coverage(this.cookAll || list, month);
+      blocks.push({ t: "break" }, { t: "h1", text: "Lo que compraste y dónde se usa" }, { t: "grid", head: ["Producto", "Días", "Detalle"], widths: [200, 40, 260], rows: cov });
       return saveBytes(makePdf(blocks, `Recetario ${month}`), name + ".pdf", "application/pdf");
     }
     const sum = [["Semana", "Día", "Comida", "Plato", "Porciones"]], ing = [["Semana", "Día", "Comida", "Ingrediente", "Cantidad", "Estado"]], stp = [["Semana", "Día", "Comida", "Paso", "Instrucción"]];
     for (const d of list) for (const m of d.page.meals) {
       sum.push([d.week, d.page.day, m.name, m.title, m.portions.map((x) => `${x.who}: ${x.text}`).join(" | ")]);
-      m.items.forEach((i) => ing.push([d.week, d.page.day, m.name, i.name, fmtQty(Number(i.qty), i.unit), stLabel(i.state)]));
+      m.items.forEach((i) => ing.push([d.week, d.page.day, m.name, i.name, i.label || fmtQty(Number(i.qty), i.unit), stLabel(i.state)]));
       m.steps.forEach((t, k) => stp.push([d.week, d.page.day, m.name, k + 1, t]));
     }
-    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }, { name: "Cobertura", rows: [["Producto", "Días usado", "Detalle"], ...this.coverage(this.cookAll || list, month)], widths: [40, 12, 60] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   }
 
   // ---------- PRODUCTS ----------

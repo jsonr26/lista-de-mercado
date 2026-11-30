@@ -150,6 +150,25 @@ function factor(p, cfg) {
   return p.child ? cfg.childFactor : 1;
 }
 
+/** Cereal or starch sides: amount per adult (dry or raw) and the cooking steps. */
+const CARB_DEFS = [
+  [/arroz/i, { per: 60, unit: "g", steps: (n) => [`Enjuaga ${n} hasta que el agua salga clara. Ponlo con 2 partes de agua y una pizca de sal, tapado y a fuego bajo, 35 a 40 minutos (es integral).`, "Apaga el fuego y déjalo reposar tapado 10 minutos; suelta con un tenedor."] }],
+  [/quinua|quinoa/i, { per: 50, unit: "g", steps: (n) => [`Enjuaga ${n} 1 minuto en un colador fino (quita el amargor). Cocínala con 2 partes de agua y sal, tapada a fuego bajo, 15 minutos.`, "Déjala reposar tapada 5 minutos y suelta con un tenedor."] }],
+  [/pasta/i, { per: 70, unit: "g", steps: (n) => [`Hierve agua con sal (1 litro por cada 100 g). Cocina ${n} 10 a 12 minutos, al dente.`, "Escurre y mezcla con un chorrito de aceite para que no se pegue."] }],
+  [/arveja/i, { per: 80, unit: "g", steps: (n) => [`Hierve ${n} en agua con sal 6 a 8 minutos hasta que estén tiernas; escurre.`] }],
+  [/pl[aá]tano/i, { per: 0.5, unit: "u", steps: (n) => [`Pela ${n} y córtalo en rodajas gruesas. Dóralo en sartén con una gota de aceite 3 a 4 minutos por lado (o al horno a 200 °C, 15 minutos).`] }],
+];
+
+/**
+ * Definition of a carb side by product name.
+ * @param {string} name Product name.
+ * @returns {{per:number,unit:string,steps:Function}|null} Definition or null.
+ */
+export function carbDef(name) {
+  const d = CARB_DEFS.find(([re]) => re.test(name || ""));
+  return d ? d[1] : null;
+}
+
 /**
  * Build the plate drawing data (what share of the plate each group takes and what goes in it).
  * @param {string} who Person the amounts are for.
@@ -170,6 +189,7 @@ function plateOf(who, parts) {
  */
 function plateParts(day, plan, cfg, resolve) {
   const pr = plan.proteins[day.protein];
+  const cd = day.carb ? carbDef(day.carb) : null;
   const portions = cfg.people.map((p) => {
     const parts = [];
     if (pr) {
@@ -181,6 +201,7 @@ function plateParts(day, plan, cfg, resolve) {
     }
     if ((day.veg || []).length) parts.push(`${nice(cfg.vegAdultG * factor(p, cfg), "g")} g de verduras`);
     for (const f of day.fats || []) parts.push(`${nice(f.qty * factor(p, cfg), f.unit)} ${f.unit === "u" ? "u" : f.unit} de ${resolve(f.name).name}`);
+    if (cd) parts.push(`${nice(cd.per * factor(p, cfg), cd.unit)} ${cd.unit} de ${resolve(day.carb).name} (${/arroz|quinua|pasta|arveja/i.test(day.carb) ? "seco" : "crudo"})`);
     return { who: `${p.name} (${p.kg} kg)`, text: parts.join(" · ") };
   });
   const eq = adultEq(cfg), items = [];
@@ -195,11 +216,13 @@ function plateParts(day, plan, cfg, resolve) {
   const veg = day.veg || [];
   for (const v of veg) { const r = resolve(v); items.push({ name: r.name, qty: nice((cfg.vegAdultG * eq) / veg.length, "g"), unit: "g", state: r.state }); }
   for (const f of day.fats || []) { const r = resolve(f.name); items.push({ name: r.name, qty: nice(f.qty * eq, f.unit), unit: f.unit, state: r.state }); }
+  if (cd) { const r = resolve(day.carb); items.push({ name: r.name, qty: nice(cd.per * eq, cd.unit), unit: cd.unit, state: r.state }); }
   const p0 = cfg.people.find((x) => !x.child) || cfg.people[0], f0 = factor(p0, cfg);
   const plate = plateOf(p0.name, [
-    { k: "veg", frac: 0.5, label: (day.veg || []).length ? `${nice(cfg.vegAdultG * f0, "g")} g de verduras: ${list((day.veg || []).map((v) => resolve(v).name))}` : "" },
+    { k: "veg", frac: cd ? 0.4 : 0.5, label: (day.veg || []).length ? `${nice(cfg.vegAdultG * f0, "g")} g de verduras: ${list((day.veg || []).map((v) => resolve(v).name))}` : "" },
     { k: "prot", frac: 0.25, label: pr ? (pr.unitsPerAdult ? `${nice(pr.unitsPerAdult * f0, "u")} u de ${resolve(pr.name).name}` : `${nice(proteinPerMeal(p0, cfg) / (pr.per100 / 100) / pr.yield, "g")} g de ${resolve(pr.name).name} (crudo)`) : "" },
-    { k: "fat", frac: 0.25, label: (day.fats || []).map((f) => `${nice(f.qty * f0, f.unit)} ${f.unit} de ${resolve(f.name).name}`).join(" + ") },
+    ...(cd ? [{ k: "carb", frac: 0.2, label: `${nice(cd.per * f0, cd.unit)} ${cd.unit} de ${resolve(day.carb).name}` }] : []),
+    { k: "fat", frac: cd ? 0.15 : 0.25, label: (day.fats || []).map((f) => `${nice(f.qty * f0, f.unit)} ${f.unit} de ${resolve(f.name).name}`).join(" + ") },
   ]);
   return { portions, items, plate };
 }
@@ -219,13 +242,17 @@ function plateSteps(day, plan, resolve) {
   const veg = (day.veg || []).map((v) => resolve(v).name);
   const { raw, cooked } = splitVeg(veg);
   const seas = seasoningOf(day.cook);
+  const cd = day.carb ? carbDef(day.carb) : null;
+  const cname = day.carb ? resolve(day.carb).name : "";
   const steps = [`Prepara todo: pesa las porciones de la tabla, lava y corta ${list(veg) || "las verduras"}, y saca ${name} de la nevera 15 minutos antes.`];
-  steps.push(seas ? `Sazona ${name} con ${seas}, sal y pimienta. Déjalo reposar mientras se calienta el horno o la sartén.` : `Sazona ${name} con sal, pimienta y un chorrito de limón.`);
+  steps.push(seas ? `Sazona ${name} con ${/pimienta/i.test(seas) ? seas + " y sal" : seas + ", sal y pimienta"}. Déjalo reposar mientras se calienta el horno o la sartén.` : `Sazona ${name} con sal, pimienta y un chorrito de limón.`);
   steps.push(...cookSteps(kind, method, temp, name));
   if (cooked.length) steps.push(method === "horno" ? `Hornea ${list(cooked)} en otra bandeja con un hilo de aceite de oliva los últimos 15 a 20 minutos, hasta que estén tiernas y doradas en los bordes.` : `Saltea ${list(cooked)} en una sartén con una cucharadita de aceite de oliva 5 a 7 minutos, hasta que estén tiernas pero crujientes. Sala al final.`);
   if (raw.length) steps.push(`Lava y seca ${list(raw)}; úsalas crudas como base del plato con limón y un poco de aceite.`);
+  if (cd) steps.splice(1, 0, ...cd.steps(cname));
+  steps.push(...(day.finish || []));
   const fats = (day.fats || []).map((f) => resolve(f.name).name);
-  steps.push(`Arma el plato: la mitad de verduras, la proteína y las grasas (${list(fats) || "la grasa del plan"}).`);
+  steps.push(cd ? `Arma el plato: ${Math.round(0.4 * 100)} % verduras, un cuarto de proteína, un quinto de ${cname} y la grasa (${list(fats) || "la grasa del plan"}).` : `Arma el plato: la mitad de verduras, la proteína y las grasas (${list(fats) || "la grasa del plan"}).`);
   return steps;
 }
 
@@ -306,7 +333,52 @@ function breakfasts(cfg, resolve, veg) {
     mk("Huevos pericos con tomate", [
       { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" }, { name: ["Tomate cherry", "Tomate"], per: 80, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" }, OIL,
     ], ["Pica el tomate en cubos pequeños.", "Sofríe el tomate en el aceite 2 minutos a fuego medio con una pizca de sal.", "Agrega los huevos batidos y revuelve 2 a 3 minutos hasta que cuajen.", "Sirve con el aguacate en rebanadas."]),
+    mk("Sándwich de pan artesano con jamón, queso y tomate", [
+      { name: ["Pan Bimbo artesano"], per: 2, unit: "u", r: "c" }, { name: "Jamón", per: 40, unit: "g", protG: 17, r: "p" }, { name: CHEESE, per: 30, unit: "g", protG: CHEESE_PROT, r: "p" }, { name: ["Tomate cherry", "Tomate"], per: 60, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" },
+    ], ["Tuesta las rebanadas de pan en sartén seca 1 a 2 minutos por lado.", "Unta el queso crema en una rebanada y agrega el jamón y el tomate en rodajas.", "Cierra con la otra rebanada y acompaña con el aguacate en láminas."]),
+    mk("Pancakes con yogur y fruta", [
+      { name: "Mezcla para pancakes Alkosto", per: 50, unit: "g", r: "c" }, { name: "Huevo", per: 1, unit: "u", protG: EGG_PROT, r: "p" }, { name: "Yogur griego", per: 120, unit: "g", protG: YOGURT_PROT, r: "p" }, { name: FRUIT, per: 80, unit: "g", r: "v" },
+    ], ["Mezcla los pancakes con el huevo y el líquido que indique el empaque (agua o leche) hasta que no queden grumos.", "Calienta una sartén antiadherente a fuego medio-bajo, sin aceite o con una gota.", "Vierte un cucharón por pancake; voltea cuando salgan burbujas (1 a 2 minutos) y cocina 1 minuto más.", "Sirve con el yogur y la fruta picada encima."]),
   ];
+}
+
+/**
+ * Snacks (onces) from what was bought: fruit and dairy on weekdays, a small treat at the weekend.
+ * @param {object} cfg Household settings.
+ * @param {Function} resolve Name resolver.
+ * @param {number} week Week of the month (1 to 4).
+ * @param {number} dayIdx Day index 0 (Mon) to 6 (Sun).
+ * @param {Set<string>} used Titles used this week (updated).
+ * @returns {object|null} Meal or null when nothing bought fits.
+ */
+function snackOf(cfg, resolve, week, dayIdx, used) {
+  const eq = adultEq(cfg);
+  const MILK = week % 2 ? ["Leche", "Leche en polvo Alkosto entera"] : ["Leche en polvo Alkosto entera", "Leche"];
+  const FR = ["Melón", "Banano criollo (por kg)"];
+  const T = (title, defs, steps, treat) => ({ title, defs, steps, treat });
+  const all = [
+    T("Café con leche", [{ name: "Café Oma tradicional", per: 5, unit: "g" }, { name: MILK, per: 150, unit: "ml" }], ["Prepara el café con agua caliente.", "Agrega la leche caliente (si es en polvo, disuelve 2 cucharadas en agua tibia)."]),
+    T("Yogur griego con fruta", [{ name: "Yogur griego", per: 120, unit: "g" }, { name: FR, per: 150, unit: "g" }], ["Pica la fruta en cubos y ponla sobre el yogur."]),
+    T("Kéfir con banano", [{ name: "Kéfir", per: 200, unit: "ml" }, { name: "Banano criollo (por kg)", per: 100, unit: "g" }], ["Licúa el kéfir con el banano 30 segundos, o sírvelos por separado."]),
+    T("Tostada de pan artesano con queso crema", [{ name: "Pan Bimbo artesano", per: 1, unit: "u" }, { name: "Queso crema", per: 30, unit: "g" }], ["Tuesta el pan y úntalo con el queso crema."]),
+    T("Arándanos con yogur y avena", [{ name: "Arándanos", per: 60, unit: "g" }, { name: "Yogur griego", per: 120, unit: "g" }, { name: ["Avena Alquería Cubana 180 g", "Avena"], per: 20, unit: "g" }], ["Mezcla el yogur con la avena cruda y deja reposar 3 minutos.", "Agrega los arándanos encima."]),
+    T("Naranja con yogur griego", [{ name: "Naranja Valencia (malla)", per: 1, unit: "u" }, { name: "Yogur griego", per: 120, unit: "g" }], ["Pela la naranja, sepárala en gajos y sírvela con el yogur."]),
+    T("Plátano dorado con queso crema", [{ name: "Plátano (paquete x3)", per: 0.5, unit: "u" }, { name: "Queso crema", per: 30, unit: "g" }], ["Pela el plátano, córtalo en rodajas y dóralo en sartén con una gota de aceite 3 minutos por lado.", "Sirve con el queso crema."]),
+    T("Galletas Oreo con leche (antojo)", [{ name: "Galletas Oreo lonchera", per: 30, unit: "g" }, { name: MILK, per: 200, unit: "ml" }], ["Sirve 2 a 3 galletas con la leche. Es un antojo fuera de la fórmula del plan: porción pequeña."], true),
+    T("Ponqué con café (antojo)", [{ name: "Ponqué Comapan familiar", per: 1, unit: "tajada", lab: true }, { name: "Café Oma tradicional", per: 5, unit: "g" }], ["Corta una tajada delgada por persona y acompaña con café. Es un antojo fuera de la fórmula del plan."], true),
+    T("Pingüino con leche (antojo)", [{ name: "Pingüino Marinela Minix x12", per: 1, unit: "mini", lab: true }, { name: MILK, per: 200, unit: "ml" }], ["Sirve 1 mini por persona con la leche. Es un antojo fuera de la fórmula del plan."], true),
+  ];
+  const ok = all.filter((t) => t.defs.every((d) => resolve(Array.isArray(d.name) ? d.name.find((x) => resolve(x).state === "comprado") || d.name[0] : d.name).state === "comprado"));
+  const weekend = dayIdx >= 5;
+  const pool = ok.filter((t) => !!t.treat === weekend && !used.has(t.title));
+  const pool2 = pool.length ? pool : ok.filter((t) => !!t.treat === weekend);
+  if (!pool2.length) return null;
+  const t = pool2[weekend ? ((week - 1) * 2 + (dayIdx - 5)) % pool2.length : (dayIdx === 0 ? 0 : (dayIdx + week) % pool2.length)] || pool2[0];
+  used.add(t.title);
+  const defs = t.defs.map((d) => ({ ...d, name: Array.isArray(d.name) ? d.name.find((x) => resolve(x).state === "comprado") || d.name[0] : d.name }));
+  const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: defs.map((d) => (d.lab ? `${d.per} ${d.unit} de ${resolve(d.name).name}` : `${nice(d.per * factor(p, cfg), d.unit)} ${d.unit === "u" ? "u" : d.unit} de ${resolve(d.name).name}`)).join(" · ") }));
+  const items = defs.map((d) => { const r = resolve(d.name); return d.lab ? { name: r.name, qty: d.per * cfg.people.length, unit: d.unit, state: r.state, label: `${d.per * cfg.people.length} ${d.unit}${d.per * cfg.people.length > 1 && d.unit === "tajada" ? "s" : ""}` } : { name: r.name, qty: nice(d.per * eq, d.unit), unit: d.unit, state: r.state }; });
+  return { key: "onces", name: "Onces", title: t.title, portions, items, steps: t.steps };
 }
 
 /**
@@ -330,6 +402,17 @@ function pickBreakfast(opts, seed, used = new Set()) {
  * @returns {{day:string,title:string,meals:object[],note:string}} Day page.
  */
 export function buildDay(a) {
+  const page = buildDayCore(a);
+  if (page.meals.length) { const sn = snackOf(a.cfg, a.resolve, a.week, a.dayIdx, a.usedSn || new Set()); if (sn) page.meals.push(sn); }
+  return page;
+}
+
+/**
+ * Breakfast, lunch and dinner of one day (snacks are added by buildDay).
+ * @param {object} a Same inputs as buildDay.
+ * @returns {{day:string,title:string,meals:object[],note:string}} Day page without snacks.
+ */
+function buildDayCore(a) {
   const { plan, cfg, week, dayIdx, resolve } = a;
   const wk = plan.weeks[(a.planWeek || week) - 1];
   const day0 = a.dayObj || wk.days[dayIdx];

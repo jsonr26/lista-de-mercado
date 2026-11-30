@@ -63,7 +63,7 @@ function pdfStr(s) {
 }
 
 const PLATE_COL = { carb: [0.80, 0.68, 0.48], veg: [0.56, 0.78, 0.45], prot: [0.85, 0.45, 0.35], fat: [0.97, 0.80, 0.30] };
-const PLATE_NAME = { carb: "Cereal integral", veg: "Verduras", prot: "Proteína", fat: "Grasa saludable" };
+const PLATE_NAME = { carb: "Acompañamiento", veg: "Verduras", prot: "Proteína", fat: "Grasa saludable" };
 
 /**
  * Draw a plate seen from above: a round plate split in sectors, with the legend of what goes in each part.

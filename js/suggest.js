@@ -4,12 +4,12 @@ import { kindOf } from "./recipebook.js";
 
 /** Cooking variants per protein kind: phrase for the title and the plan-style cook text (method · seasonings). */
 const VARIANTS = {
-  ave: [["al horno con", "Horno 190°C · limón + ajo + romero"], ["a la plancha con", "Plancha · ajo + páprika + comino"], ["en freidora de aire con", "Airfryer 180°C · orégano + limón + ajo"], ["al curry suave con", "Sartén · curry + cúrcuma + ajo"], ["en hebras con", "Hervido · cebolla + ajo + cilantro"]],
+  ave: [["en salsa cremosa con", "Sartén · ajo + pimienta + orégano", true], ["al horno con", "Horno 190°C · limón + ajo + romero"], ["a la plancha con", "Plancha · ajo + páprika + comino"], ["en freidora de aire con", "Airfryer 180°C · orégano + limón + ajo"], ["al curry suave con", "Sartén · curry + cúrcuma + ajo"], ["en hebras con", "Hervido · cebolla + ajo + cilantro"]],
   res: [["a la plancha con", "Plancha · ajo + pimienta + romero"], ["al salteado con", "Sartén fuego alto · ajo + jengibre + limón"], ["al horno con", "Horno 200°C · ajo + mostaza + tomillo"]],
-  molida: [["al salteado con", "Sartén · ajo + comino + páprika"], ["en guiso con", "Sartén · cebolla + orégano + ajo"], ["en cazuela con", "Sartén · ajo + cúrcuma + cilantro"]],
+  molida: [["en salsa cremosa con", "Sartén · cebolla + ajo + pimienta", true], ["al salteado con", "Sartén · ajo + comino + páprika"], ["en guiso con", "Sartén · cebolla + orégano + ajo"], ["en cazuela con", "Sartén · ajo + cúrcuma + cilantro"]],
   pescado: [["al horno con", "Horno 190°C · limón + eneldo + ajo"], ["a la plancha con", "Plancha · ajo + limón + perejil"], ["al vapor con", "Vapor · jengibre + limón"]],
   marisco: [["al ajillo con", "Sartén fuego alto · ajo + limón + perejil"], ["con páprika y", "Sartén fuego alto · páprika + ajo + limón"]],
-  cerdo: [["a la plancha con", "Plancha · ajo + pimienta + orégano"], ["al horno con", "Horno 190°C · ajo + romero + limón"]],
+  cerdo: [["en salsa cremosa con", "Sartén · ajo + pimienta + tomillo", true], ["a la plancha con", "Plancha · ajo + pimienta + orégano"], ["al horno con", "Horno 190°C · ajo + romero + limón"]],
   huevo: [["en sartén con", "Sartén tapado · ajo + páprika"]],
 };
 
@@ -53,6 +53,13 @@ export function suggestWeek(a) {
       cands.push({ key: "sug:" + nm, name: nm, per100: pr.per100, yield: pr.yield, cat: pr.cat, unitsPerAdult: pr.unitsPerAdult, kind: kindOf(nm), planKey: key });
     }
   }
+  const EST = { ave: [31, 0.65], res: [31, 0.75], molida: [26, 0.75], pescado: [25, 0.8], marisco: [24, 0.85], cerdo: [21, 0.8] };
+  for (const nm of ctx.protAll || []) {
+    const kind = kindOf(nm);
+    if (seen.has(nm) || !EST[kind]) continue;
+    seen.add(nm);
+    cands.push({ key: "sug:" + nm, name: nm, per100: EST[kind][0], yield: EST[kind][1], cat: "Proteínas", kind });
+  }
   const proteins = {};
   const used = new Map();
   const bump = (n) => used.set(n, (used.get(n) || 0) + 1);
@@ -62,22 +69,38 @@ export function suggestWeek(a) {
     if (pr && ctx.direct(pr.name)) { bump(pr.name); return d; }
     return null;
   });
+  let creamUsed = false;
+  const decorate = (d, i) => {
+    if (d.free || picks[i] || daysOn[i] === false) return d;
+    const out = { ...d };
+    const n = (week - 1) * 7 + i;
+    if (ctx.carbs.length) out.carb = ctx.carbs[n % ctx.carbs.length];
+    if (ctx.ajoPolvo && n % 3 === 1) out.cook = (out.cook || "").replace(/\bajo\b/i, ctx.ajoPolvo.toLowerCase());
+    const finish = [];
+    if (out.cream && ctx.crema.length) finish.push(`Baja el fuego y agrega 2 cucharadas de ${ctx.crema[(week - 1) % ctx.crema.length]}; calienta 1 minuto sin dejar que hierva y mezcla con la proteína.`);
+    if (ctx.vinagre && n % 2 === 0) finish.push(`Aliña las verduras crudas con 1 cucharadita de ${ctx.vinagre.toLowerCase()} y un chorrito de aceite.`);
+    if (finish.length) out.finish = finish;
+    return out;
+  };
   return {
     days: days.map((d, i) => {
-      if (d) return d;
+      if (d) return decorate(d, i);
       const meat = cands.filter((c) => c.kind !== "huevo");
       const pool = meat.length ? meat : cands;
-      if (!pool.length) return wk.days[i];
+      if (!pool.length) return decorate(wk.days[i], i);
       const best = pool.map((c) => ({ c, n: used.get(c.name) || 0 })).sort((x, y) => x.n - y.n || ((pool.indexOf(x.c) - i - week + 99 * pool.length) % pool.length) - ((pool.indexOf(y.c) - i - week + 99 * pool.length) % pool.length))[0].c;
       const times = used.get(best.name) || 0;
       bump(best.name);
       const vars = VARIANTS[best.kind] || VARIANTS.ave;
-      const [phrase, cook] = vars[(times + week - 1) % vars.length];
+      const plain = vars.map((v, k) => k).filter((k) => !vars[k][2]);
+      let vi = plain.length ? plain[(times + week - 1) % plain.length] : 0;
+      if (!creamUsed && ctx.crema.length) { const ci = vars.findIndex((v) => v[2]); if (ci >= 0) { vi = ci; creamUsed = true; } }
+      const [phrase, cook, cream] = vars[vi];
       const vegs = rotate(ctx.vegs, i * 2 + (week - 1) * 3, Math.min(3, ctx.vegs.length));
       const fats = rotate(ctx.fats.filter((n) => /aceite/i.test(n)).concat(rotate(ctx.fats.filter((n) => !/aceite/i.test(n)), i + week, 1)), 0, 2).map((n) => { return fatOf(n); });
       proteins[best.key] = { name: best.name, per100: best.per100, yield: best.yield, cat: best.cat, ...(best.unitsPerAdult ? { unitsPerAdult: best.unitsPerAdult } : {}) };
       const short = best.name.replace(/\s*\(.*\)/, "");
-      return { day: wk.days[i].day, title: `${short} ${phrase} ${vegs.slice(0, 2).join(" y ")}`.trim(), veg: vegs, protein: best.key, fats, cook, suggested: true };
+      return decorate({ day: wk.days[i].day, title: `${short} ${phrase} ${vegs.slice(0, 2).join(" y ")}`.trim(), veg: vegs, protein: best.key, fats, cook, suggested: true, ...(cream ? { cream: true } : {}) }, i);
     }),
     proteins,
   };
