@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.10.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -1241,6 +1241,86 @@ class App {
     return `<svg viewBox="0 0 ${w} ${h}" class="spark" role="img" aria-label="Tendencia de precio"><polyline fill="none" stroke="var(--green)" stroke-width="2.5" points="${pts.map((q) => q.join(",")).join(" ")}"/>${pts.map((q) => `<circle cx="${q[0]}" cy="${q[1]}" r="3.5" fill="var(--green)"/>`).join("")}</svg>`;
   }
 
+  /**
+   * Import a purchases file (schema mercado-compras-v1): preview, optional replace, then load it.
+   * @param {File} file JSON file with receipt lines.
+   * @returns {Promise<void>}
+   */
+  async importReceipts(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (err) { return this.toast("Archivo no válido"); }
+    if (data.schema !== "mercado-compras-v1" || !Array.isArray(data.lines)) return this.toast("No es un archivo de compras");
+    const dates = [...new Set(data.lines.map((l) => l.date))].sort();
+    const stores = [...new Set(data.lines.map((l) => l.store))];
+    const dup = this.purchases.filter((p) => dates.includes(p.date)).length;
+    const s = this.openSheet(`
+      <h2>Importar compras</h2>
+      <p class="sub">${data.lines.length} líneas · ${esc(stores.join(" y "))} · ${esc(dates.join(", "))}</p>
+      <label>Compras que ya tienes<select id="r-mode"><option value="dates">Reemplazar las de esas fechas (${dup})</option><option value="all">Reemplazar todas (${this.purchases.length})</option><option value="add">Dejarlas y solo agregar</option></select></label>
+      <div class="btns"><button class="primary" id="r-go">Importar</button><button class="ghost" id="r-cancel">Cancelar</button></div>`);
+    s.querySelector("#r-cancel").onclick = () => this.closeSheet();
+    s.querySelector("#r-go").onclick = async () => {
+      const mode = s.querySelector("#r-mode").value;
+      const res = await this.applyReceipts(data, mode);
+      this.closeSheet();
+      this.render();
+      this.toast(`Importado: ${res.lines} compras, ${res.created} productos nuevos, ${res.linked} vinculados`);
+    };
+  }
+
+  /**
+   * Load receipt lines: delete old purchases if asked, create stores/products/codes, add purchases.
+   * @param {object} data Parsed purchases file.
+   * @param {string} mode "dates", "all" or "add" (what to do with existing purchases).
+   * @returns {Promise<{lines:number,created:number,linked:number}>} Counts.
+   */
+  async applyReceipts(data, mode) {
+    const dates = new Set(data.lines.map((l) => l.date));
+    for (const p of this.purchases.filter((x) => mode === "all" || (mode === "dates" && dates.has(x.date)))) await this.db.del("purchases", p.id);
+    const storeIds = new Map();
+    for (const name of new Set(data.lines.map((l) => l.store))) {
+      const st = this.stores.find((x) => fold(x.name) === fold(name));
+      storeIds.set(name, st ? st.id : await this.db.put("stores", { name, lat: null, lng: null }));
+    }
+    const prods = new Map(this.products.map((p) => [p.id, { ...p }]));
+    const byName = (n) => [...prods.values()].find((p) => fold(p.name) === fold(n));
+    const isCode = (c) => c && c.length >= 8 && !/^24\d{5}0{6}$/.test(c);
+    const made = new Set(), linked = new Set(), touched = new Set();
+    const pendingSubs = [];
+    for (const l of data.lines) {
+      let p = (l.match && byName(l.match)) || byName(l.product.name);
+      if (p && p.unit !== l.product.unit) p = null;
+      if (p) { if (!made.has(p.id)) linked.add(p.id); }
+      else {
+        const name = l.product.name;
+        let id = slug(name), n = 2;
+        while (prods.has(id)) id = `${slug(name)}-${n++}`;
+        p = { id, name, category: l.product.category, unit: l.product.unit, barcode: "", aliases: [], subs: [], codes: [] };
+        prods.set(id, p); made.add(id);
+        for (const sn of l.product.subs || []) pendingSubs.push([id, sn]);
+      }
+      if (isCode(l.code)) {
+        if (!p.barcode) p.barcode = l.code;
+        else if (p.barcode !== l.code && !(p.codes || []).includes(l.code)) p.codes = [...(p.codes || []), l.code];
+      }
+      if (l.receipt && fold(l.receipt) !== fold(p.name) && !(p.aliases || []).some((x) => fold(x) === fold(l.receipt))) p.aliases = [...(p.aliases || []), l.receipt];
+      touched.add(p.id);
+      await this.db.put("purchases", { productId: p.id, date: l.date, storeId: storeIds.get(l.store), qty: l.qty, unit: p.unit, total: l.total, unitPrice: unitPrice(l.total, l.qty, p.unit), month: data.month || l.date.slice(0, 7), forProductId: null,
+        ...(l.discount > 0 ? { listTotal: l.listTotal, discount: l.discount } : {}), ...(l.count > 1 ? { count: l.count } : {}) });
+    }
+    for (const [id, sn] of pendingSubs) {
+      const q = byName(sn), p = prods.get(id);
+      if (q && q.id !== id) { p.subs = [...new Set([...(p.subs || []), q.id])]; q.subs = [...new Set([...(q.subs || []), id])]; touched.add(q.id); }
+    }
+    for (const id of touched) await this.db.put("products", prods.get(id));
+    for (const id of linked) {
+      const it = this.items.find((x) => x.productId === id && x.month === (data.month || "") && !x.checked);
+      if (it) { it.checked = true; await this.db.put("items", it); }
+    }
+    await this.refresh();
+    return { lines: data.lines.length, created: made.size, linked: linked.size };
+  }
+
   // ---------- SETTINGS ----------
 
   /**
@@ -1264,6 +1344,10 @@ class App {
       <p class="sub">Tus datos viven solo en este teléfono. Exporta un archivo de vez en cuando y guárdalo en Archivos (iCloud, Drive u OneDrive).</p>
       <div class="btns"><button id="exp">Exportar archivo</button><button id="imp">Importar archivo</button></div>
       <input id="imp-file" type="file" accept="application/json" hidden>
+      <h3>Compras de recibos</h3>
+      <p class="sub">Importa un archivo de compras (recibos ya transcritos): crea los productos y códigos que falten y registra cada compra con su descuento y cantidades.</p>
+      <div class="btns"><button id="rec-imp">Importar compras</button></div>
+      <input id="rec-file" type="file" accept="application/json" hidden>
       <label>Repo privado para copia (usuario/repo)<input id="g-repo" value="${esc(gh.repo)}" placeholder="jsonr26/mercado-datos"></label>
       <label>Token de GitHub (permiso Contents solo en ese repo)<input id="g-token" type="password" value="${esc(gh.token)}"></label>
       <div class="btns"><button id="g-push">Subir copia</button><button id="g-pull">Restaurar de GitHub</button></div>
@@ -1297,6 +1381,8 @@ class App {
         await this.db.importAll(data); await this.refresh(); this.render(); this.toast("Datos importados");
       } catch (err) { this.toast("Archivo no válido"); }
     };
+    $("#rec-imp").onclick = () => $("#rec-file").click();
+    $("#rec-file").onchange = (e) => { if (e.target.files[0]) this.importReceipts(e.target.files[0]); e.target.value = ""; };
     const saveGh = async () => { const v = { repo: $("#g-repo").value.trim(), token: $("#g-token").value.trim() }; await this.db.put("meta", { key: "github", value: v }); return v; };
     $("#g-push").onclick = async () => {
       try { await pushBackup(await saveGh(), await this.db.exportAll()); this.toast("Copia subida a GitHub"); } catch (err) { this.toast("No se pudo: " + err.message); }
