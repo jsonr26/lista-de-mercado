@@ -151,6 +151,16 @@ function factor(p, cfg) {
 }
 
 /**
+ * Build the plate drawing data (what share of the plate each group takes and what goes in it).
+ * @param {string} who Person the amounts are for.
+ * @param {{k:string,frac:number,label:string}[]} parts Groups: k is "prot", "veg" or "fat".
+ * @returns {{who:string,parts:object[]}} Plate data for the PDF.
+ */
+function plateOf(who, parts) {
+  return { who, parts: parts.filter((x) => x.label) };
+}
+
+/**
  * Per-person lines for a plate: protein, vegetables and fats.
  * @param {object} day Plan day.
  * @param {object} plan Plan (proteins).
@@ -185,7 +195,13 @@ function plateParts(day, plan, cfg, resolve) {
   const veg = day.veg || [];
   for (const v of veg) { const r = resolve(v); items.push({ name: r.name, qty: nice((cfg.vegAdultG * eq) / veg.length, "g"), unit: "g", state: r.state }); }
   for (const f of day.fats || []) { const r = resolve(f.name); items.push({ name: r.name, qty: nice(f.qty * eq, f.unit), unit: f.unit, state: r.state }); }
-  return { portions, items };
+  const p0 = cfg.people.find((x) => !x.child) || cfg.people[0], f0 = factor(p0, cfg);
+  const plate = plateOf(p0.name, [
+    { k: "veg", frac: 0.5, label: (day.veg || []).length ? `${nice(cfg.vegAdultG * f0, "g")} g de verduras: ${list((day.veg || []).map((v) => resolve(v).name))}` : "" },
+    { k: "prot", frac: 0.25, label: pr ? (pr.unitsPerAdult ? `${nice(pr.unitsPerAdult * f0, "u")} u de ${resolve(pr.name).name}` : `${nice(proteinPerMeal(p0, cfg) / (pr.per100 / 100) / pr.yield, "g")} g de ${resolve(pr.name).name} (crudo)`) : "" },
+    { k: "fat", frac: 0.25, label: (day.fats || []).map((f) => `${nice(f.qty * f0, f.unit)} ${f.unit} de ${resolve(f.name).name}`).join(" + ") },
+  ]);
+  return { portions, items, plate };
 }
 
 /**
@@ -251,26 +267,29 @@ function breakfasts(cfg, resolve, veg) {
       return { who: `${p.name} (${p.kg} kg)`, text: `${lines.map((l) => `${l.q} ${l.unit === "u" ? "u" : l.unit} de ${resolve(l.name).name}`).join(" · ")} · ≈ ${Math.round(prot)} g de proteína` };
     });
     const items = defs.map((d) => { const r = resolve(d.name); return { name: r.name, qty: nice(d.per * eq, d.unit), unit: d.unit, state: r.state }; });
-    return { title, main: defs[0].name, portions, items, steps };
+    const p0 = cfg.people.find((x) => !x.child) || cfg.people[0], f0 = factor(p0, cfg);
+    const grp = (r) => defs.filter((d) => d.r === r).map((d) => `${nice(d.per * f0, d.unit)} ${d.unit === "u" ? "u" : d.unit} de ${resolve(d.name).name}`).join(" + ");
+    const plate = plateOf(p0.name, [{ k: "prot", frac: 0.5, label: grp("p") }, { k: "veg", frac: 0.25, label: grp("v") }, { k: "fat", frac: 0.25, label: grp("f") }]);
+    return { title, main: defs[0].name, portions, items, steps, plate };
   };
   return [
     mk("Huevos revueltos con vegetales y aguacate", [
-      { name: "Huevo", per: 4, unit: "u", protG: EGG_PROT },
-      { name: veg || "Espinaca", per: 40, unit: "g" },
-      { name: "Aguacate", per: 0.25, unit: "u" },
-      { name: "Aceite de oliva", per: 5, unit: "ml" },
+      { name: "Huevo", per: 4, unit: "u", protG: EGG_PROT, r: "p" },
+      { name: veg || "Espinaca", per: 40, unit: "g", r: "v" },
+      { name: "Aguacate", per: 0.25, unit: "u", r: "f" },
+      { name: "Aceite de oliva", per: 5, unit: "ml", r: "f" },
     ], ["Lava y pica las verduras. Bate los huevos con sal y pimienta.", "Calienta una sartén antiadherente a fuego medio con el aceite y saltea las verduras 2 minutos.", "Vierte los huevos y mueve suave con una espátula 2 a 3 minutos, hasta que cuajen pero queden cremosos.", "Sirve con el aguacate en rebanadas y limón."]),
     mk("Bowl de yogur griego, frutos rojos y huevo duro", [
-      { name: "Yogur griego", per: 250, unit: "g", protG: YOGURT_PROT },
-      { name: "Huevo", per: 2, unit: "u", protG: EGG_PROT },
-      { name: "Frutos rojos mixtos congelados", per: 60, unit: "g" },
-      { name: "Semillas de chía", per: 10, unit: "g" },
+      { name: "Yogur griego", per: 250, unit: "g", protG: YOGURT_PROT, r: "p" },
+      { name: "Huevo", per: 2, unit: "u", protG: EGG_PROT, r: "p" },
+      { name: "Frutos rojos mixtos congelados", per: 60, unit: "g", r: "v" },
+      { name: "Semillas de chía", per: 10, unit: "g", r: "f" },
     ], ["Hierve los huevos 9 a 10 minutos desde que el agua rompe el hervor; enfría en agua con hielo y pela.", "Sirve el yogur en un bowl y agrega los frutos rojos y las semillas de chía.", "Acompaña con los huevos duros partidos y una pizca de sal."]),
     mk("Tortilla de espinaca y queso", [
-      { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT },
-      { name: "Espinaca", per: 40, unit: "g" },
-      { name: "Queso fresco", per: 40, unit: "g", protG: CHEESE_PROT },
-      { name: "Aceite de oliva", per: 5, unit: "ml" },
+      { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" },
+      { name: "Espinaca", per: 40, unit: "g", r: "v" },
+      { name: "Queso fresco", per: 40, unit: "g", protG: CHEESE_PROT, r: "p" },
+      { name: "Aceite de oliva", per: 5, unit: "ml", r: "f" },
     ], ["Bate los huevos con sal y pimienta; pica la espinaca y desmenuza el queso.", "Calienta el aceite a fuego medio, agrega la espinaca 1 minuto hasta que se marchite.", "Vierte los huevos, reparte el queso y tapa 3 a 4 minutos a fuego bajo hasta que cuaje.", "Dobla la tortilla a la mitad y sirve caliente."]),
   ];
 }
@@ -307,7 +326,7 @@ export function buildDay(a) {
   const veg0 = day.veg.find((v) => !GREENS.test(v) || /espinaca/i.test(v)) || day.veg[0];
   const opts = breakfasts(cfg, resolve, veg0 && /espinaca|kale|acelga|champi|calabac|brócoli|brocoli|pimentón|pimenton|tomate/i.test(veg0) ? veg0 : "Espinaca").filter((o) => o.items.every((i) => i.state === "comprado"));
   const bf = opts.length ? pickBreakfast(opts, (week - 1) * 7 + dayIdx) : null;
-  const meals = [bf ? { key: "desayuno", name: "Desayuno", title: bf.title, portions: bf.portions, items: bf.items, steps: bf.steps } : none("desayuno", "Desayuno", "Con lo que has comprado no se completa ningún desayuno de la app (huevo, yogur o queso con verdura o fruta).")];
+  const meals = [bf ? { key: "desayuno", name: "Desayuno", title: bf.title, portions: bf.portions, items: bf.items, steps: bf.steps, plate: bf.plate } : none("desayuno", "Desayuno", "Con lo que has comprado no se completa ningún desayuno de la app (huevo, yogur o queso con verdura o fruta).")];
   if (day.free) {
     const guide = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `~${Math.round(proteinPerMeal(p, cfg))} g de proteína + verduras en media porción del plato + una grasa saludable` }));
     for (const [key, name] of [["almuerzo", "Almuerzo"], ["cena", "Cena"]]) meals.push({ key, name, title: "Plato libre", portions: guide, items: [], steps: ["Día libre: arma tu plato con la fórmula del plan (proteína + verduras + grasa).", "Usa lo que tengas comprado y mantén la proteína de la tabla."] });
@@ -318,8 +337,9 @@ export function buildDay(a) {
     const items = pick.ingredients.map((i) => { const r = resolve(i.name); return { name: r.name, qty: nice(i.qty * k, i.unit), unit: i.unit, state: r.state }; });
     const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `${factor(p, cfg) === 1 ? "1 porción" : `${factor(p, cfg)} porción`} de la receta (la receta rinde ${pick.servings})` }));
     const steps = recipeSteps(pick, resolve);
-    meals.push({ key: "almuerzo", name: "Almuerzo", title: pick.title, portions, items, batch: cfg.comboMeals, steps: [...steps, "Reserva la mitad en recipientes para la cena."] });
-    meals.push({ key: "cena", name: "Cena", title: pick.title + " (porción reservada)", portions, items: [], steps: ["Calienta la porción reservada 2 a 3 minutos en sartén o microondas, con un chorrito de agua.", "Acompaña con una porción de verduras frescas o ensalada."] });
+    const plateR = plateOf((cfg.people.find((x) => !x.child) || cfg.people[0]).name, [{ k: "veg", frac: 0.5, label: "Verduras o ensalada que acompañen" }, { k: "prot", frac: 0.25, label: `1 porción de ${pick.title}` }, { k: "fat", frac: 0.25, label: "" }]);
+    meals.push({ key: "almuerzo", name: "Almuerzo", title: pick.title, portions, items, plate: plateR, batch: cfg.comboMeals, steps: [...steps, "Reserva la mitad en recipientes para la cena."] });
+    meals.push({ key: "cena", name: "Cena", title: pick.title + " (porción reservada)", portions, items: [], plate: plateR, steps: ["Calienta la porción reservada 2 a 3 minutos en sartén o microondas, con un chorrito de agua.", "Acompaña con una porción de verduras frescas o ensalada."] });
     return { day: day.day, title: pick.title, meals, note };
   }
   const pr = plan.proteins[day.protein];
@@ -330,7 +350,7 @@ export function buildDay(a) {
   }
   const parts = plateParts(day, plan, cfg, resolve);
   const steps = plateSteps(day, plan, resolve);
-  meals.push({ key: "almuerzo", name: "Almuerzo", title: day.title, portions: parts.portions, items: parts.items.map((i) => ({ ...i, qty: nice(i.qty * cfg.comboMeals, i.unit) })), batch: cfg.comboMeals, steps: [...steps, "Separa la porción de la cena en recipientes y guárdala en la nevera."] });
-  meals.push({ key: "cena", name: "Cena", title: day.title + " (porción reservada)", portions: parts.portions, items: [], steps: ["Calienta la proteína 2 a 3 minutos en sartén o 1 a 2 minutos en el microondas, sin pasarla de punto.", "Sirve con las verduras recién lavadas o salteadas rápido y la grasa del plan."] });
+  meals.push({ key: "almuerzo", name: "Almuerzo", title: day.title, portions: parts.portions, items: parts.items.map((i) => ({ ...i, qty: nice(i.qty * cfg.comboMeals, i.unit) })), plate: parts.plate, batch: cfg.comboMeals, steps: [...steps, "Separa la porción de la cena en recipientes y guárdala en la nevera."] });
+  meals.push({ key: "cena", name: "Cena", title: day.title + " (porción reservada)", portions: parts.portions, items: [], plate: parts.plate, steps: ["Calienta la proteína 2 a 3 minutos en sartén o 1 a 2 minutos en el microondas, sin pasarla de punto.", "Sirve con las verduras recién lavadas o salteadas rápido y la grasa del plan."] });
   return { day: day.day, title: day.title, meals, note };
 }

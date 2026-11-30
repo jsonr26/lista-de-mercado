@@ -7,7 +7,7 @@ import { buildDay } from "./recipebook.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.13.1";
+const APP_VERSION = "1.13.2";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -1027,14 +1027,23 @@ class App {
     const stLabel = (s) => (s === "comprado" ? "Comprado" : s === "en lista" ? "Pendiente" : "No está en la lista");
     if (kind === "pdf") {
       const blocks = [{ t: "title", text: `Recetario ${this.monthLabel(month)}` }];
-      list.forEach((d, n) => {
-        if (n) blocks.push({ t: "break" });
+      const weeks = [...new Set(list.map((d) => d.week))];
+      weeks.forEach((w) => {
+        blocks.push({ t: "h1", text: `Semana ${w}: menú de la semana` });
+        const cell = (m) => (m ? (m.items.length || m.plate ? m.title : m.title) : "-");
+        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena"], widths: [52, 150, 150, 150], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) : "Fuera de casa"))]) });
+        blocks.push({ t: "gap" });
+      });
+      blocks.push({ t: "note", text: "Solo incluye ingredientes ya comprados. La cena es la porción reservada del almuerzo." });
+      list.forEach((d) => {
+        blocks.push({ t: "break" });
         blocks.push({ t: "h1", text: `Semana ${d.week} · ${d.page.day}: ${d.page.title}` });
         if (!d.page.meals.length) blocks.push({ t: "p", text: "Día sin cocina en casa." });
         for (const m of d.page.meals) {
           blocks.push({ t: "h2", text: `${m.name}: ${m.title}` });
+          if (m.plate) blocks.push({ t: "plate", parts: m.plate.parts, who: m.plate.who });
           m.portions.forEach((x) => blocks.push({ t: "p", text: `${x.who}: ${x.text}` }));
-          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${fmtQty(Number(i.qty), i.unit)} (${stLabel(i.state)})` })); }
+          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${fmtQty(Number(i.qty), i.unit)}` })); }
           m.steps.forEach((t, k) => blocks.push({ t: "li", n: k + 1, text: t }));
           blocks.push({ t: "gap" });
         }

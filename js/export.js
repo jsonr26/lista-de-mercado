@@ -62,6 +62,84 @@ function pdfStr(s) {
   return s.replace(/[\\()]/g, (c) => "\\" + c).replace(/[^\x20-\x7e]/g, (c) => "\\" + c.charCodeAt(0).toString(8).padStart(3, "0"));
 }
 
+const PLATE_COL = { veg: [0.56, 0.78, 0.45], prot: [0.85, 0.45, 0.35], fat: [0.97, 0.80, 0.30] };
+const PLATE_NAME = { veg: "Verduras", prot: "Proteína", fat: "Grasa saludable" };
+
+/**
+ * Draw a plate seen from above: a round plate split in sectors, with the legend of what goes in each part.
+ * @param {{parts:{k:string,frac:number,label:string}[],who:string}} b Plate block.
+ * @param {string[][]} pages Page command lists.
+ * @param {Function} getY Reads the current y.
+ * @param {Function} setY Sets the current y.
+ * @param {Function} newPage Starts a new page.
+ * @param {number} M Page margin.
+ * @param {number} W Page width.
+ * @returns {void}
+ */
+function drawPlate(b, pages, getY, setY, newPage, M, W) {
+  const R = 52, H = R * 2 + 14;
+  if (getY() - H < M) newPage();
+  const top = getY(), cx = M + R + 6, cy = top - R - 6, out = pages[pages.length - 1];
+  const disc = (r, col, a0, a1) => {
+    const pts = [];
+    const n = Math.max(6, Math.round(60 * (a1 - a0) / (2 * Math.PI)));
+    if (a1 - a0 < 6.28) pts.push([cx, cy]);
+    for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+    out.push(`${col.join(" ")} rg ` + pts.map((q, i) => `${q[0].toFixed(1)} ${q[1].toFixed(1)} ${i ? "l" : "m"}`).join(" ") + " f");
+  };
+  disc(R, [0.88, 0.88, 0.88], 0, 6.2832);
+  disc(R - 6, [1, 1, 1], 0, 6.2832);
+  let a = Math.PI / 2;
+  for (const p of b.parts) { const a1 = a + p.frac * 2 * Math.PI; disc(R - 9, PLATE_COL[p.k] || [0.7, 0.7, 0.7], a, a1); a = a1; }
+  out.push(`1 1 1 RG 1.5 w ${cx} ${cy} m ${cx} ${(cy + R - 9).toFixed(1)} l S`);
+  let ly = top - 14;
+  const lx = M + 2 * R + 30;
+  out.push(`BT /F2 9 Tf 0 0 0 rg ${lx} ${ly} Td (${pdfStr(latin(`Plato de ${b.who}`))}) Tj ET`);
+  for (const p of b.parts) {
+    ly -= 16;
+    out.push(`${(PLATE_COL[p.k] || [0.7, 0.7, 0.7]).join(" ")} rg ${lx} ${ly - 2} 9 9 re f`);
+    const frac = p.frac === 0.5 ? "1/2" : p.frac === 0.25 ? "1/4" : "";
+    const lines = wrap(latin(`${PLATE_NAME[p.k]} (${frac} del plato): ${p.label}`), 9, W - M - lx - 16, false);
+    lines.forEach((ln, i) => { out.push(`BT /F1 9 Tf 0 0 0 rg ${lx + 14} ${ly - i * 11} Td (${pdfStr(ln)}) Tj ET`); });
+    ly -= (lines.length - 1) * 11;
+  }
+  out.push("0 0 0 rg");
+  setY(top - H);
+}
+
+/**
+ * Draw a table (week grid) with header, borders and wrapped cell text.
+ * @param {{head:string[],rows:string[][],widths:number[]}} b Grid block.
+ * @param {string[][]} pages Page command lists.
+ * @param {Function} getY Reads the current y.
+ * @param {Function} setY Sets the current y.
+ * @param {Function} newPage Starts a new page.
+ * @param {number} M Page margin.
+ * @param {number} W Page width.
+ * @returns {void}
+ */
+function drawGrid(b, pages, getY, setY, newPage, M, W) {
+  const total = W - 2 * M, sum = b.widths.reduce((s, v) => s + v, 0), cw = b.widths.map((v) => (v / sum) * total);
+  const size = 8.5, lead = 10.5, pad = 4;
+  const rowH = (cells, bold) => Math.max(...cells.map((c, i) => wrap(latin(c), size, cw[i] - 2 * pad, bold).length)) * lead + 2 * pad;
+  const draw = (cells, head, bold) => {
+    const h = rowH(cells, bold);
+    if (getY() - h < M + 20) newPage();
+    const out = pages[pages.length - 1], y0 = getY();
+    let x = M;
+    cells.forEach((c, i) => {
+      out.push(head ? `0.18 0.49 0.2 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : (i === 0 ? `0.93 0.96 0.93 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : ""));
+      out.push(`0.6 0.6 0.6 RG 0.5 w ${x} ${y0 - h} ${cw[i]} ${h} re S`);
+      wrap(latin(c), size, cw[i] - 2 * pad, bold).forEach((ln, k) => out.push(`BT /${bold || i === 0 ? "F2" : "F1"} ${size} Tf ${head ? "1 1 1" : "0 0 0"} rg ${(x + pad).toFixed(1)} ${(y0 - pad - size - k * lead + 1.5).toFixed(1)} Td (${pdfStr(ln)}) Tj ET`));
+      x += cw[i];
+    });
+    out.push("0 0 0 rg");
+    setY(y0 - h);
+  };
+  draw(b.head, true, true);
+  b.rows.forEach((r) => draw(r, false, false));
+}
+
 /**
  * Build a simple multi-page A4 PDF from text blocks.
  * @param {{t:string,text?:string}[]} blocks Blocks: title, h1, h2, p, li, gap, break.
@@ -78,6 +156,8 @@ export function makePdf(blocks, title) {
   for (const b of blocks) {
     if (b.t === "break") { newPage(); continue; }
     if (b.t === "gap") { y -= 8; continue; }
+    if (b.t === "plate") { drawPlate(b, pages, () => y, (v) => { y = v; }, newPage, M, W); continue; }
+    if (b.t === "grid") { drawGrid(b, pages, () => y, (v) => { y = v; }, newPage, M, W); continue; }
     const [size, bold, after] = STYLE[b.t] || STYLE.p;
     const indent = b.t === "li" ? 14 : 0;
     const text = latin(b.text || "");
