@@ -8,7 +8,7 @@ import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.16.0";
+const APP_VERSION = "1.16.1";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -977,12 +977,13 @@ class App {
    * @returns {string} HTML paragraph (empty if no check).
    */
   checkLine(page) {
+    if (page.check) page.check.cls = page.check.plan ? "origin-plan" : "origin-sug";
     const c = page.check;
     if (!c) return "";
     const miss = c.missing.length ? ` Faltó: ${c.missing.join(", ")}.` : "";
     return c.plan
-      ? `<p class="sub">✓ Sigue tu plan: ${esc(c.planTitle)}.${esc(miss)}</p>`
-      : `<p class="sub">↻ Receta sugerida. Tu plan pedía «${esc(c.planTitle)}».${esc(miss)}</p>`;
+      ? `<p class="origin origin-plan"><b>🔵 Según el plan</b><br>${esc(c.ref)}${esc(miss)}</p>`
+      : `<p class="origin origin-sug"><b>🟡 Receta sugerida</b> (faltaron ingredientes del plan)<br>${esc(c.ref)}. Tu plan pedía «${esc(c.planTitle)}».${esc(miss)}</p>`;
   }
 
   /**
@@ -1066,7 +1067,7 @@ class App {
    * @returns {string[][]} Rows [week and day, plan dish, result, missing].
    */
   planCheck(list) {
-    return list.filter((d) => d.page.check).map((d) => [`S${d.week} ${d.page.day}`, d.page.check.planTitle, d.page.check.plan ? "Sigue el plan" : "Sustituido", d.page.check.missing.join(", ") || "-"]);
+    return list.filter((d) => d.page.check).map((d) => [`S${d.week} ${d.page.day}`, d.page.check.planTitle, { text: d.page.check.plan ? "Según el plan" : "Sugerida", fill: d.page.check.plan ? [0.80, 0.89, 0.98] : [1, 0.95, 0.70], tag: d.page.check.plan ? "blue" : "yellow" }, d.page.check.missing.join(", ") || "-"]);
   }
 
   /**
@@ -1108,11 +1109,12 @@ class App {
     if (kind === "pdf") {
       const blocks = [{ t: "title", text: `Recetario ${this.monthLabel(month)}` }];
       const weeks = [...new Set(list.map((d) => d.week))];
-      weeks.forEach((w) => {
+      weeks.forEach((w, wi) => {
         blocks.push({ t: "h1", text: `Semana ${w}: menú de la semana` });
+        if (wi === 0) blocks.push({ t: "banner", fill: [0.80, 0.89, 0.98], text: "AZUL = según el plan (receta o combinación de tu plan nutricional)" }, { t: "banner", fill: [1, 0.95, 0.70], text: "AMARILLO = receta sugerida porque faltaron ingredientes del plato del plan" });
         const cell = (m) => (m ? m.title.replace(" (porción reservada)", " (reserva)") : "-");
         const star = (d, k) => (d.page.check && !d.page.check.plan ? " *" : "");
-        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena"], widths: [52, 150, 150, 150], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) + star(d, k) : "Fuera de casa"))]) });
+        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena"], widths: [52, 150, 150, 150], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena"].map((k) => (d.page.meals.length ? { text: cell(d.page.meals.find((m) => m.key === k)) + star(d, k), fill: d.page.check && !d.page.check.plan ? [1, 0.95, 0.70] : [0.80, 0.89, 0.98] } : "Fuera de casa"))]) });
         blocks.push({ t: "gap" });
       });
       blocks.push({ t: "note", text: "Plan: 3 comidas al día, sin snacks; primera comida entre 7 y 9 am y última antes de las 7 pm. Solo incluye ingredientes ya comprados. * = receta sugerida porque faltaban ingredientes del plato de tu plan." });
@@ -1120,7 +1122,7 @@ class App {
       list.forEach((d) => {
         blocks.push({ t: "break" });
         blocks.push({ t: "h1", text: `Semana ${d.week} · ${d.page.day}: ${d.page.title}` });
-        if (d.page.check) blocks.push({ t: "note", text: d.page.check.plan ? `Sigue tu plan: ${d.page.check.planTitle}.` : `Receta sugerida. Tu plan pedía: ${d.page.check.planTitle}. Faltó: ${d.page.check.missing.join(", ") || "ingredientes"}.` });
+        if (d.page.check) blocks.push({ t: "banner", fill: d.page.check.plan ? [0.80, 0.89, 0.98] : [1, 0.95, 0.70], text: d.page.check.plan ? `SEGÚN EL PLAN - ${d.page.check.ref}${d.page.check.missing.length ? `. Faltó (se omite): ${d.page.check.missing.join(", ")}` : ""}` : `RECETA SUGERIDA (faltaron ingredientes) - ${d.page.check.ref}. Tu plan pedía: ${d.page.check.planTitle}. Faltó: ${d.page.check.missing.join(", ") || "ingredientes"}` });
         if (!d.page.meals.length) blocks.push({ t: "p", text: "Día sin cocina en casa." });
         for (const m of d.page.meals) {
           blocks.push({ t: "h2", text: `${m.name}${m.time ? ` (${m.time})` : ""}: ${m.title}` });
@@ -1136,13 +1138,13 @@ class App {
       blocks.push({ t: "break" }, { t: "h1", text: "Lo que compraste y dónde se usa" }, { t: "grid", head: ["Producto", "Días", "Detalle"], widths: [200, 40, 260], rows: cov });
       return saveBytes(makePdf(blocks, `Recetario ${month}`), name + ".pdf", "application/pdf");
     }
-    const sum = [["Semana", "Día", "Comida", "Plato", "Porciones"]], ing = [["Semana", "Día", "Comida", "Ingrediente", "Cantidad", "Estado"]], stp = [["Semana", "Día", "Comida", "Paso", "Instrucción"]];
+    const sum = [["Semana", "Día", "Comida", "Origen", "Plato", "Porciones"]], ing = [["Semana", "Día", "Comida", "Ingrediente", "Cantidad", "Estado"]], stp = [["Semana", "Día", "Comida", "Paso", "Instrucción"]];
     for (const d of list) for (const m of d.page.meals) {
-      sum.push([d.week, d.page.day, m.name, m.title, m.portions.map((x) => `${x.who}: ${x.text}`).join(" | ")]);
+      sum.push([d.week, d.page.day, m.name, d.page.check ? { text: d.page.check.plan ? "Según el plan" : "Sugerida", fill: d.page.check.plan ? "blue" : "yellow" } : "", m.title, m.portions.map((x) => `${x.who}: ${x.text}`).join(" | ")]);
       m.items.forEach((i) => ing.push([d.week, d.page.day, m.name, i.name, i.label || fmtQty(Number(i.qty), i.unit), stLabel(i.state)]));
       m.steps.forEach((t, k) => stp.push([d.week, d.page.day, m.name, k + 1, t]));
     }
-    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }, { name: "Validación", rows: [["Día", "Plato del plan", "Resultado", "Faltante"], ...this.planCheck(list)], widths: [14, 40, 16, 60] }, { name: "Cobertura", rows: [["Producto", "Días usado", "Detalle"], ...this.coverage(this.cookAll || list, month)], widths: [40, 12, 60] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    return saveBytes(makeXlsx([{ name: "Resumen", rows: sum, widths: [9, 12, 12, 16, 38, 70] }, { name: "Ingredientes", rows: ing, widths: [9, 12, 12, 32, 14, 20] }, { name: "Pasos", rows: stp, widths: [9, 12, 12, 7, 90] }, { name: "Validación", rows: [["Día", "Plato del plan", "Resultado", "Faltante"], ...this.planCheck(list).map((r) => [r[0], r[1], { text: r[2].text, fill: r[2].tag }, r[3]])], widths: [14, 40, 16, 60] }, { name: "Cobertura", rows: [["Producto", "Días usado", "Detalle"], ...this.coverage(this.cookAll || list, month)], widths: [40, 12, 60] }]), name + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   }
 
   // ---------- PRODUCTS ----------

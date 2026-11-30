@@ -65,7 +65,7 @@ export function suggestWeek(a) {
   const bump = (n) => used.set(n, (used.get(n) || 0) + 1);
   const checks = wk.days.map((d, i) => {
     if (daysOn[i] === false || d.free) return null;
-    if (picks[i]) return { plan: true, planTitle: picks[i].title, missing: [] };
+    if (picks[i]) return { plan: true, planTitle: picks[i].title, missing: [], ref: `Receta de «Cocina Real para Todos»: ${picks[i].title}` };
     const pr = plan.proteins[d.protein];
     const missing = [];
     if (pr && !ctx.direct(pr.name)) missing.push(`${pr.name} (proteína)`);
@@ -74,7 +74,7 @@ export function suggestWeek(a) {
     missing.push(...vegMiss.map((v) => `${v} (verdura)`));
     const fatMiss = (d.fats || []).filter((f) => !ctx.has(f.name)).map((f) => `${f.name} (grasa)`);
     missing.push(...fatMiss);
-    return { plan: !(pr && !ctx.direct(pr.name)) && vegOk, planTitle: d.title, missing };
+    return { plan: !(pr && !ctx.direct(pr.name)) && vegOk, planTitle: d.title, missing, ref: `Plan nutricional · Semana ${planWeek} (${wk.theme}) · ${d.day}` };
   });
   const days = wk.days.map((d, i) => {
     if (daysOn[i] === false || d.free || picks[i]) return d;

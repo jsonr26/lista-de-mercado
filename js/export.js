@@ -108,6 +108,26 @@ function drawPlate(b, pages, getY, setY, newPage, M, W) {
 }
 
 /**
+ * Draw a full-width colored banner with text (used to mark plan vs suggested recipes).
+ * @param {{text:string,fill:number[]}} b Banner block.
+ * @param {string[][]} pages Page command lists.
+ * @param {Function} getY Reads the current y.
+ * @param {Function} setY Sets the current y.
+ * @param {Function} newPage Starts a new page.
+ * @param {number} M Page margin.
+ * @param {number} W Page width.
+ * @returns {void}
+ */
+function drawBanner(b, pages, getY, setY, newPage, M, W) {
+  const size = 9.5, lead = 12, lines = wrap(latin(b.text), size, W - 2 * M - 12, false), h = lines.length * lead + 10;
+  if (getY() - h < M) newPage();
+  const out = pages[pages.length - 1], y0 = getY();
+  out.push(`${b.fill.join(" ")} rg ${M} ${y0 - h} ${W - 2 * M} ${h} re f`);
+  lines.forEach((ln, k) => out.push(`BT /F1 ${size} Tf 0 0 0 rg ${M + 6} ${(y0 - 12 - k * lead).toFixed(1)} Td (${pdfStr(ln)}) Tj ET`));
+  setY(y0 - h - 6);
+}
+
+/**
  * Draw a table (week grid) with header, borders and wrapped cell text.
  * @param {{head:string[],rows:string[][],widths:number[]}} b Grid block.
  * @param {string[][]} pages Page command lists.
@@ -121,16 +141,17 @@ function drawPlate(b, pages, getY, setY, newPage, M, W) {
 function drawGrid(b, pages, getY, setY, newPage, M, W) {
   const total = W - 2 * M, sum = b.widths.reduce((s, v) => s + v, 0), cw = b.widths.map((v) => (v / sum) * total);
   const size = 8.5, lead = 10.5, pad = 4;
-  const rowH = (cells, bold) => Math.max(...cells.map((c, i) => wrap(latin(c), size, cw[i] - 2 * pad, bold).length)) * lead + 2 * pad;
+  const txt = (c) => (c && typeof c === "object" ? c.text : c);
+  const rowH = (cells, bold) => Math.max(...cells.map((c, i) => wrap(latin(txt(c)), size, cw[i] - 2 * pad, bold).length)) * lead + 2 * pad;
   const draw = (cells, head, bold) => {
     const h = rowH(cells, bold);
     if (getY() - h < M + 20) newPage();
     const out = pages[pages.length - 1], y0 = getY();
     let x = M;
     cells.forEach((c, i) => {
-      out.push(head ? `0.18 0.49 0.2 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : (i === 0 ? `0.93 0.96 0.93 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : ""));
+      out.push(head ? `0.18 0.49 0.2 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : c && typeof c === "object" ? `${c.fill.join(" ")} rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : (i === 0 ? `0.93 0.96 0.93 rg ${x} ${y0 - h} ${cw[i]} ${h} re f` : ""));
       out.push(`0.6 0.6 0.6 RG 0.5 w ${x} ${y0 - h} ${cw[i]} ${h} re S`);
-      wrap(latin(c), size, cw[i] - 2 * pad, bold).forEach((ln, k) => out.push(`BT /${bold || i === 0 ? "F2" : "F1"} ${size} Tf ${head ? "1 1 1" : "0 0 0"} rg ${(x + pad).toFixed(1)} ${(y0 - pad - size - k * lead + 1.5).toFixed(1)} Td (${pdfStr(ln)}) Tj ET`));
+      wrap(latin(txt(c)), size, cw[i] - 2 * pad, bold).forEach((ln, k) => out.push(`BT /${bold || i === 0 ? "F2" : "F1"} ${size} Tf ${head ? "1 1 1" : "0 0 0"} rg ${(x + pad).toFixed(1)} ${(y0 - pad - size - k * lead + 1.5).toFixed(1)} Td (${pdfStr(ln)}) Tj ET`));
       x += cw[i];
     });
     out.push("0 0 0 rg");
@@ -157,6 +178,7 @@ export function makePdf(blocks, title) {
     if (b.t === "break") { newPage(); continue; }
     if (b.t === "gap") { y -= 8; continue; }
     if (b.t === "plate") { drawPlate(b, pages, () => y, (v) => { y = v; }, newPage, M, W); continue; }
+    if (b.t === "banner") { drawBanner(b, pages, () => y, (v) => { y = v; }, newPage, M, W); continue; }
     if (b.t === "grid") { drawGrid(b, pages, () => y, (v) => { y = v; }, newPage, M, W); continue; }
     const [size, bold, after] = STYLE[b.t] || STYLE.p;
     const indent = b.t === "li" ? 14 : 0;
@@ -276,12 +298,13 @@ export function makeXlsx(sheets) {
     f("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
     f("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`),
     f("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`),
-    f("xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2E7D32"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`),
+    f("xl/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font></fonts><fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2E7D32"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFCCE3FA"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2B3"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`),
   ];
   sheets.forEach((s, si) => {
     const cols = (s.widths || []).map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
     const rows = s.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => {
-      const ref = colName(ci) + (ri + 1), st = ri === 0 ? 1 : 2;
+      const ref = colName(ci) + (ri + 1), cell = v && typeof v === "object" ? v : null, st = ri === 0 ? 1 : cell ? (cell.fill === "blue" ? 3 : 4) : 2;
+      if (cell) v = cell.text;
       return typeof v === "number" && Number.isFinite(v) ? `<c r="${ref}" s="${st}"><v>${v}</v></c>` : `<c r="${ref}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${xml(v ?? "")}</t></is></c>`;
     }).join("")}</row>`).join("");
     files.push(f(`xl/worksheets/sheet${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols ? `<cols>${cols}</cols>` : ""}<sheetData>${rows}</sheetData></worksheet>`));

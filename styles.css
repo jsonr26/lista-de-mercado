@@ -67,3 +67,4 @@ h3 small{text-transform:none;letter-spacing:0;font-weight:400}
 .x{flex:none;width:30px;height:30px;border:0;background:#f1f1f1;color:#777;border-radius:50%;font-size:14px;margin-left:4px}#toast.act{pointer-events:auto}#toast button{background:none;border:0;color:#9be7a8;font-weight:700;font-size:14px;margin-left:8px}
 .chip.ok{background:#c8e6c9;color:#1b5e20}
 .steps{padding-left:22px;margin:6px 0 14px}.steps li{margin:4px 0}
+.origin{border-radius:8px;padding:8px 10px;font-size:13px;margin:6px 0}.origin-plan{background:#cce3fa}.origin-sug{background:#fff2b3}
