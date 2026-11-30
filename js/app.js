@@ -5,7 +5,7 @@ import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
 import { esc, fold, parseDec, parseMoney, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -254,7 +254,7 @@ class App {
     const q = fold(this.listSearch.trim());
     const matches = (i) => {
       const p = this.pmap.get(i.productId);
-      return fold([p.name, p.category, ...(p.aliases || []), i.note].join(" ")).includes(q) || (p.barcode && p.barcode === q);
+      return fold([p.name, p.category, ...(p.aliases || []), i.note].join(" ")).includes(q) || this.hasCode(p, q);
     };
     const shown = q ? monthItems.filter(matches) : monthItems.filter((i) => (this.week === "all" || i.week === this.week)
       && (this.filter === "all" || (this.filter === "pending" && !i.checked) || (this.filter === "flagged" && i.note)));
@@ -528,7 +528,7 @@ class App {
     });
     $("#b-scan").onclick = async () => {
       const code = await new Scanner().scan();
-      if (code && code === p.barcode) this.toast("✓ Es el producto correcto");
+      if (code && this.hasCode(p, code)) this.toast("✓ Es el producto correcto");
       else if (code) this.toast("Ese código no coincide con " + p.name);
     };
     if (!item.quote) $("#b-swap").onclick = () => this.openSubstitute(real || item);
@@ -796,12 +796,12 @@ class App {
    */
   renderProducts() {
     const q = fold(this.search.trim());
-    const list = this.products.filter((p) => !q || fold(p.name).includes(q) || (p.aliases || []).some((a) => fold(a).includes(q)) || p.barcode === q);
+    const list = this.products.filter((p) => !q || fold(p.name).includes(q) || (p.aliases || []).some((a) => fold(a).includes(q)) || this.hasCode(p, q));
     this.root.innerHTML = `
       <input id="search" type="search" placeholder="Buscar producto o alias…" value="${esc(this.search)}">
       ${list.map((p) => {
         const h = this.historyOf(p.id), l = h[h.length - 1];
-        return `<div class="row" data-prod="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.category)}${p.barcode ? " · 🏷 " + esc(p.barcode) : ""}</div></div><div class="price">${l ? fmtMoney(l.unitPrice) + "<small>/" + unitLabel(l.unit) + "</small>" : ""}</div></div>`;
+        return `<div class="row" data-prod="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.category)}${p.barcode ? " · 🏷 " + esc(p.barcode) : ""}${(p.codes || []).length ? " (+" + p.codes.length + ")" : ""}</div></div><div class="price">${l ? fmtMoney(l.unitPrice) + "<small>/" + unitLabel(l.unit) + "</small>" : ""}</div></div>`;
       }).join("") || `<p class="empty">Sin resultados.</p>`}
       <button class="fab" id="new-prod">＋ Producto nuevo</button>`;
     const input = document.getElementById("search");
@@ -841,7 +841,7 @@ class App {
       const name = s.querySelector("#p-name").value.trim();
       if (!name) return this.toast("Falta el nombre");
       const id = product ? product.id : this.uniqueId(slug(name));
-      const saved = { id, name, category: s.querySelector("#p-cat").value, unit: s.querySelector("#p-unit").value, barcode: s.querySelector("#p-code").value.trim(), aliases: s.querySelector("#p-alias").value.split(",").map((x) => x.trim()).filter(Boolean), subs: p.subs || [] };
+      const saved = { id, name, category: s.querySelector("#p-cat").value, unit: s.querySelector("#p-unit").value, barcode: s.querySelector("#p-code").value.trim(), aliases: s.querySelector("#p-alias").value.split(",").map((x) => x.trim()).filter(Boolean), subs: p.subs || [], codes: p.codes || [] };
       await this.db.put("products", saved);
       await this.linkSubstitutes(saved, s.querySelector("#p-subs").value);
       await this.refresh();
@@ -944,22 +944,141 @@ class App {
   }
 
   /**
-   * Scan a barcode and jump to the matching product or offer to create it.
+   * Scan a barcode: open the known product to buy/quote it, or the new-code sheet.
    * @returns {Promise<void>}
    */
   async onScan() {
     const code = await new Scanner().scan();
     if (!code) return;
-    const p = this.products.find((x) => x.barcode === code);
-    if (p && this.tab === "prices") return this.quoteFor(p);
+    const p = this.products.find((x) => this.hasCode(x, code));
     if (p) {
-      const item = this.items.find((i) => i.productId === p.id && i.month === this.month && !i.checked) || this.items.find((i) => i.productId === p.id && i.month === this.month);
-      if (item) return this.openBuy(item);
-      return this.openProduct(p);
+      const item = this.items.find((i) => i.productId === p.id && i.month === this.month && !i.checked);
+      if (item && this.tab !== "prices") return this.openBuy(item);
+      return this.openBuy({ productId: p.id, qty: null, unit: p.unit, month: this.month, quote: this.tab === "prices" }, []);
     }
     this.toast("Código nuevo: buscando…");
     const info = await lookupBarcode(code);
-    this.openProduct(null, { barcode: code, name: info ? info.name : "" });
+    this.openNewCode(code, info);
+  }
+
+  /**
+   * True if a product has this barcode (main code or an extra one).
+   * @param {object} p Product.
+   * @param {string} code Barcode text.
+   * @returns {boolean} Match.
+   */
+  hasCode(p, code) {
+    return !!code && (p.barcode === code || (p.codes || []).includes(code));
+  }
+
+  /**
+   * Sheet for an unknown barcode: create a new product, link it to an existing
+   * product (other brand/size) or register it as a substitute, plus quantity and price.
+   * @param {string} code Scanned barcode.
+   * @param {{name:string,quantity:string}|null} info Open Food Facts data, if any.
+   * @returns {void}
+   */
+  openNewCode(code, info) {
+    const UNITS = [["u", "unidades", 1, "u"], ["g", "kg", 1000, "g"], ["g", "g", 1, "g"], ["ml", "L", 1000, "ml"], ["ml", "ml", 1, "ml"]];
+    const stores = this.stores.map((st) => `<option value="${st.id}">${esc(st.name)}</option>`).join("");
+    const s = this.openSheet(`
+      <h2>Código nuevo</h2>
+      <p class="sub">🏷 ${esc(code)}${info ? "" : " · no lo encontré en línea, escribe el nombre"}</p>
+      <div class="seg small" id="n-mode"><button data-m="new" class="on">Producto nuevo</button><button data-m="same">Misma cosa, otra marca</button><button data-m="sub">Sustituto de…</button></div>
+      <p class="sub" id="n-help"></p>
+      <label id="n-name-l">Nombre<input id="n-name" value="${esc(info ? info.name : "")}" placeholder="Ej: Leche Alquería 1 L"></label>
+      <div id="n-ex-box" hidden><label>Producto existente<input id="n-ex-q" type="search" placeholder="Buscar…" autocomplete="off"></label><div id="n-ex-list"></div></div>
+      <label id="n-cat-l">Categoría<select id="n-cat">${CATEGORIES.map((c) => `<option>${c}</option>`).join("")}</select></label>
+      <label>Cantidad<div class="qty-row"><input id="n-qty" type="text" inputmode="decimal" placeholder="${info && info.quantity ? esc(info.quantity) : "ej. 1"}"><select id="n-unit"></select></div></label>
+      <label>Precio pagado (COP)<input id="n-total" type="text" inputmode="numeric" placeholder="ej. 5400"></label>
+      <div id="n-calc" class="calc"></div>
+      <label>Tienda<select id="n-store"><option value="">— elegir —</option>${stores}<option value="new">＋ Nueva tienda aquí…</option></select></label>
+      <input id="n-newstore" placeholder="Nombre de la nueva tienda" hidden>
+      <div id="n-loc" class="sub"></div>
+      <label class="chk wide"><input type="checkbox" id="n-quote" ${this.tab === "prices" ? "checked" : ""}> Solo guardar el precio (no es compra)</label>
+      <div class="btns"><button class="primary" id="n-save">Guardar</button><button class="ghost" id="n-cancel">Cancelar</button></div>`);
+    const $ = (q) => s.querySelector(q);
+    let mode = "new", target = null, pos = null;
+    const HELP = { new: "Se crea un producto con este código.", same: "El código se suma a un producto que ya tienes; comparten historial de precios.", sub: "Se crea un producto aparte, enlazado como sustituto del que elijas." };
+    const fillUnits = () => {
+      const fam = mode !== "new" && target ? target.unit : null;
+      const opts = UNITS.filter((u) => !fam || u[0] === fam);
+      const prev = $("#n-unit").value;
+      $("#n-unit").innerHTML = opts.map((u) => `<option value="${u[0]}|${u[2]}">${u[1]}</option>`).join("");
+      if (opts.some((u) => `${u[0]}|${u[2]}` === prev)) $("#n-unit").value = prev;
+    };
+    const calc = () => {
+      const [fam, f] = $("#n-unit").value.split("|");
+      const q = parseDec($("#n-qty").value) * Number(f), t = parseMoney($("#n-total").value);
+      $("#n-calc").innerHTML = q && t ? `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, fam))} = <b>${fmtMoney(unitPrice(t, q, fam))}/${unitLabel(fam)}</b>` : "";
+    };
+    const paintList = () => {
+      const q = fold($("#n-ex-q").value.trim());
+      const list = this.products.filter((p) => !q || fold(p.name).includes(q) || (p.aliases || []).some((x) => fold(x).includes(q))).slice(0, 20);
+      $("#n-ex-list").innerHTML = list.map((p) => `<div class="row ${target && target.id === p.id ? "picked" : ""}" data-ex="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.category)} · ${p.unit === "g" ? "peso" : p.unit === "ml" ? "volumen" : "unidades"}</div></div>${target && target.id === p.id ? "<b>✓</b>" : ""}</div>`).join("") || `<p class="empty">Sin resultados.</p>`;
+      s.querySelectorAll("[data-ex]").forEach((r) => (r.onclick = () => { target = this.pmap.get(r.dataset.ex); $("#n-cat").value = target.category; fillUnits(); paintList(); calc(); }));
+    };
+    const setMode = (m) => {
+      mode = m;
+      s.querySelectorAll("#n-mode button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+      $("#n-help").textContent = HELP[m];
+      $("#n-ex-box").hidden = m === "new";
+      $("#n-name-l").hidden = m === "same";
+      $("#n-cat-l").hidden = m === "same";
+      fillUnits(); paintList(); calc();
+    };
+    s.querySelectorAll("#n-mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.m)));
+    $("#n-ex-q").oninput = paintList;
+    ["#n-qty", "#n-total"].forEach((id) => ($(id).oninput = calc));
+    $("#n-unit").onchange = calc;
+    $("#n-store").onchange = () => ($("#n-newstore").hidden = $("#n-store").value !== "new");
+    $("#n-cancel").onclick = () => this.closeSheet();
+    getPosition().then((pp) => {
+      pos = pp;
+      if (!pp) { $("#n-loc").textContent = "Ubicación no disponible (elige la tienda a mano)."; return; }
+      const near = this.stores.filter((st) => st.lat != null).map((st) => ({ st, d: distance(pp, st) })).sort((x, y) => x.d - y.d)[0];
+      if (near && near.d <= NEAR_METERS && !$("#n-store").value) { $("#n-store").value = String(near.st.id); $("#n-loc").textContent = `📍 Detecté ${near.st.name} (a ${Math.round(near.d)} m)`; }
+      else $("#n-loc").textContent = "📍 Ubicación lista: si es tienda nueva, elige “Nueva tienda aquí”.";
+    });
+    setMode("new");
+    $("#n-save").onclick = async () => {
+      const [fam, f] = $("#n-unit").value.split("|");
+      const qty = parseDec($("#n-qty").value) * Number(f), total = parseMoney($("#n-total").value);
+      if (mode !== "new" && !target) return this.toast("Elige el producto existente");
+      if (mode !== "same" && !$("#n-name").value.trim()) return this.toast("Falta el nombre");
+      if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y precio");
+      let storeId = $("#n-store").value ? ($("#n-store").value === "new" ? "new" : Number($("#n-store").value)) : null;
+      if (storeId === "new") {
+        const name = $("#n-newstore").value.trim();
+        if (!name) return this.toast("Escribe el nombre de la tienda");
+        storeId = await this.db.put("stores", { name, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null });
+      }
+      const name = $("#n-name").value.trim();
+      let p;
+      if (mode === "same") {
+        p = { ...target, aliases: [...(target.aliases || [])], codes: [...(target.codes || [])] };
+        if (!p.barcode) p.barcode = code; else if (!p.codes.includes(code)) p.codes.push(code);
+        if (info && info.name && !p.aliases.includes(info.name) && info.name !== p.name) p.aliases.push(info.name);
+      } else {
+        p = { id: this.uniqueId(slug(name)), name, category: $("#n-cat").value, unit: fam, barcode: code, aliases: [], subs: mode === "sub" ? [target.id] : [], codes: [] };
+      }
+      await this.db.put("products", p);
+      if (mode === "sub") await this.db.put("products", { ...target, subs: [...new Set([...(target.subs || []), p.id])] });
+      const isQuote = $("#n-quote").checked;
+      await this.db.put("purchases", { productId: p.id, date: today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: this.month, forProductId: mode === "sub" ? target.id : null, ...(isQuote ? { quote: true } : {}) });
+      if (!isQuote && mode !== "new") {
+        const it = this.items.find((x) => x.productId === target.id && x.month === this.month && !x.checked);
+        if (it) {
+          if (mode === "sub") { it.substituteOf = it.substituteOf || target.id; it.productId = p.id; it.unit = p.unit; it.qty = null; }
+          it.checked = true;
+          await this.db.put("items", it);
+        }
+      }
+      await this.refresh();
+      this.closeSheet();
+      this.render();
+      this.toast(isQuote ? "Precio guardado" : "Compra guardada");
+    };
   }
 
   // ---------- PRICES ----------
