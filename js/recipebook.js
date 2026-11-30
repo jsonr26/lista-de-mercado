@@ -3,7 +3,6 @@
 import { adultEq, proteinPerMeal } from "./planner.js";
 
 const GREENS = /espinaca|r[uú]cula|kale|berros|lechuga|hojas verdes|acelga|pepino|tomate cherry|rábano|rabano|apio/i;
-const EGG_PROT = 6.3, YOGURT_PROT = 10, CHEESE_PROT = 18;
 
 /**
  * Pick the cooking method from the plan's cook text.
@@ -279,179 +278,38 @@ function recipeSteps(r, resolve) {
 }
 
 /**
- * Breakfast options with per-person amounts from the household settings. A def name may be a list of alternatives (the first bought one is used).
- * @param {object} cfg Household settings.
- * @param {Function} resolve Name resolver.
- * @param {string} veg A vegetable of the day for the omelette.
- * @returns {object[]} Options {title, portions, items, steps, plate}.
- */
-function breakfasts(cfg, resolve, veg) {
-  const eq = adultEq(cfg);
-  const WEIGHT = { p: 2, v: 1, f: 1, c: 1 };
-  const choose = (n) => (Array.isArray(n) ? n.find((x) => resolve(x).state === "comprado") || n[0] : n);
-  const mk = (title, raw, steps) => {
-    const defs = raw.map((d) => ({ ...d, name: choose(d.name) }));
-    const portions = cfg.people.map((p) => {
-      const lines = defs.map((d) => ({ ...d, q: nice(d.per * factor(p, cfg), d.unit) }));
-      const prot = lines.reduce((s, l) => s + (l.protG ? (l.unit === "u" ? l.q : l.q / 100) * l.protG : 0), 0);
-      return { who: `${p.name} (${p.kg} kg)`, text: `${lines.map((l) => `${l.q} ${l.unit === "u" ? "u" : l.unit} de ${resolve(l.name).name}`).join(" · ")} · ≈ ${Math.round(prot)} g de proteína` };
-    });
-    const items = defs.map((d) => { const r = resolve(d.name); return { name: r.name, qty: nice(d.per * eq, d.unit), unit: d.unit, state: r.state }; });
-    const p0 = cfg.people.find((x) => !x.child) || cfg.people[0], f0 = factor(p0, cfg);
-    const roles = ["p", "c", "v", "f"].filter((r) => defs.some((d) => d.r === r));
-    const tot = roles.reduce((s, r) => s + WEIGHT[r], 0);
-    const grp = (r) => defs.filter((d) => d.r === r).map((d) => `${nice(d.per * f0, d.unit)} ${d.unit === "u" ? "u" : d.unit} de ${resolve(d.name).name}`).join(" + ");
-    const kindOfRole = { p: "prot", c: "carb", v: "veg", f: "fat" };
-    const plate = plateOf(p0.name, roles.map((r) => ({ k: kindOfRole[r], frac: WEIGHT[r] / tot, label: grp(r) })));
-    return { title, portions, items, steps, plate };
-  };
-  const OIL = { name: ["Aceite de oliva", "Aceite soya-oliva Alkosto"], per: 5, unit: "ml", r: "f" };
-  const FRUIT = ["Arándanos", "Frutos rojos mixtos congelados", "Melón", "Naranja Valencia", "Banano criollo (por kg)"];
-  const CHEESE = ["Queso fresco", "Queso crema"];
-  return [
-    mk("Huevos revueltos con vegetales y aguacate", [
-      { name: "Huevo", per: 4, unit: "u", protG: EGG_PROT, r: "p" }, { name: veg || "Espinaca", per: 40, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" }, OIL,
-    ], ["Lava y pica las verduras en trozos pequeños. Bate los huevos con sal y pimienta.", "Calienta una sartén antiadherente a fuego medio con el aceite y saltea las verduras 2 minutos.", "Vierte los huevos y mueve suave con una espátula 2 a 3 minutos, hasta que cuajen pero queden cremosos.", "Sirve con el aguacate en rebanadas y limón."]),
-    mk("Bowl de yogur griego, fruta y huevo duro", [
-      { name: "Yogur griego", per: 250, unit: "g", protG: YOGURT_PROT, r: "p" }, { name: "Huevo", per: 2, unit: "u", protG: EGG_PROT, r: "p" }, { name: FRUIT, per: 60, unit: "g", r: "v" }, { name: ["Semillas de chía", "Nueces", "Almendras"], per: 10, unit: "g", r: "f" },
-    ], ["Hierve los huevos 9 a 10 minutos desde que el agua rompe el hervor; enfría en agua con hielo y pela.", "Sirve el yogur en un bowl y agrega la fruta y las semillas o nueces.", "Acompaña con los huevos duros partidos y una pizca de sal."]),
-    mk("Tortilla de espinaca y queso", [
-      { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" }, { name: "Espinaca", per: 40, unit: "g", r: "v" }, { name: CHEESE, per: 40, unit: "g", protG: CHEESE_PROT, r: "p" }, OIL,
-    ], ["Bate los huevos con sal y pimienta; pica la espinaca y desmenuza el queso.", "Calienta el aceite a fuego medio, agrega la espinaca 1 minuto hasta que se marchite.", "Vierte los huevos, reparte el queso y tapa 3 a 4 minutos a fuego bajo hasta que cuaje.", "Dobla la tortilla a la mitad y sirve caliente."]),
-    mk("Avena cocida con yogur y fruta", [
-      { name: ["Avena Alquería Cubana 180 g", "Avena"], per: 40, unit: "g", r: "c" }, { name: "Yogur griego", per: 150, unit: "g", protG: YOGURT_PROT, r: "p" }, { name: FRUIT, per: 80, unit: "g", r: "v" }, { name: ["Semillas de chía", "Nueces", "Almendras"], per: 10, unit: "g", r: "f" },
-    ], ["Pon la avena en una olla con el doble de su volumen de agua y una pizca de sal.", "Cocina a fuego medio 5 a 6 minutos, moviendo, hasta que espese.", "Sirve tibia, agrega el yogur encima, la fruta picada y las semillas o nueces."]),
-    mk("Mogolla integral con huevo, aguacate y tomate", [
-      { name: ["Mogolla integral Alkosto", "Pan Bimbo artesano"], per: 1, unit: "u", r: "c" }, { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" }, { name: "Tomate cherry", per: 60, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" },
-    ], ["Tuesta la mogolla en sartén seca 1 a 2 minutos por lado.", "Cocina los huevos en sartén antiadherente con una gota de aceite, 2 a 3 minutos, tapados, hasta que la clara cuaje.", "Machaca el aguacate con sal y limón y úntalo en la mogolla.", "Arma con los huevos y el tomate cherry partido."]),
-    mk("Omelette de champiñones y queso", [
-      { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" }, { name: "Champiñones", per: 60, unit: "g", r: "v" }, { name: CHEESE, per: 30, unit: "g", protG: CHEESE_PROT, r: "p" }, OIL,
-    ], ["Lamina los champiñones y saltéalos en el aceite a fuego alto 3 a 4 minutos hasta que doren; sala al final.", "Bate los huevos con pimienta y viértelos sobre los champiñones a fuego medio.", "Cuando los bordes cuajen (2 a 3 minutos) agrega el queso y dobla el omelette.", "Tapa 1 minuto y sirve caliente."]),
-    mk("Kéfir con fruta, avena y semillas", [
-      { name: "Kéfir", per: 250, unit: "ml", protG: 3.5, r: "p" }, { name: FRUIT, per: 80, unit: "g", r: "v" }, { name: ["Avena Alquería Cubana 180 g", "Avena"], per: 30, unit: "g", r: "c" }, { name: ["Semillas de chía", "Nueces", "Almendras"], per: 10, unit: "g", r: "f" },
-    ], ["Pica la fruta en cubos pequeños.", "Sirve el kéfir en un vaso o bowl y mezcla la avena cruda; déjala remojar 5 minutos para que ablande.", "Agrega la fruta y las semillas encima y come de inmediato."]),
-    mk("Huevos pericos con tomate", [
-      { name: "Huevo", per: 3, unit: "u", protG: EGG_PROT, r: "p" }, { name: ["Tomate cherry", "Tomate"], per: 80, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" }, OIL,
-    ], ["Pica el tomate en cubos pequeños.", "Sofríe el tomate en el aceite 2 minutos a fuego medio con una pizca de sal.", "Agrega los huevos batidos y revuelve 2 a 3 minutos hasta que cuajen.", "Sirve con el aguacate en rebanadas."]),
-    mk("Sándwich de pan artesano con jamón, queso y tomate", [
-      { name: ["Pan Bimbo artesano"], per: 2, unit: "u", r: "c" }, { name: "Jamón", per: 40, unit: "g", protG: 17, r: "p" }, { name: CHEESE, per: 30, unit: "g", protG: CHEESE_PROT, r: "p" }, { name: ["Tomate cherry", "Tomate"], per: 60, unit: "g", r: "v" }, { name: "Aguacate", per: 0.25, unit: "u", r: "f" },
-    ], ["Tuesta las rebanadas de pan en sartén seca 1 a 2 minutos por lado.", "Unta el queso crema en una rebanada y agrega el jamón y el tomate en rodajas.", "Cierra con la otra rebanada y acompaña con el aguacate en láminas."]),
-    mk("Pancakes con yogur y fruta", [
-      { name: "Mezcla para pancakes Alkosto", per: 50, unit: "g", r: "c" }, { name: "Huevo", per: 1, unit: "u", protG: EGG_PROT, r: "p" }, { name: "Yogur griego", per: 120, unit: "g", protG: YOGURT_PROT, r: "p" }, { name: FRUIT, per: 80, unit: "g", r: "v" },
-    ], ["Mezcla los pancakes con el huevo y el líquido que indique el empaque (agua o leche) hasta que no queden grumos.", "Calienta una sartén antiadherente a fuego medio-bajo, sin aceite o con una gota.", "Vierte un cucharón por pancake; voltea cuando salgan burbujas (1 a 2 minutos) y cocina 1 minuto más.", "Sirve con el yogur y la fruta picada encima."]),
-  ];
-}
-
-/**
- * Snacks (onces) from what was bought: fruit and dairy on weekdays, a small treat at the weekend.
- * @param {object} cfg Household settings.
- * @param {Function} resolve Name resolver.
- * @param {number} week Week of the month (1 to 4).
- * @param {number} dayIdx Day index 0 (Mon) to 6 (Sun).
- * @param {Set<string>} used Titles used this week (updated).
- * @returns {object|null} Meal or null when nothing bought fits.
- */
-function snackOf(cfg, resolve, week, dayIdx, used) {
-  const eq = adultEq(cfg);
-  const MILK = week % 2 ? ["Leche", "Leche en polvo Alkosto entera"] : ["Leche en polvo Alkosto entera", "Leche"];
-  const FR = ["Melón", "Banano criollo (por kg)"];
-  const T = (title, defs, steps, treat) => ({ title, defs, steps, treat });
-  const all = [
-    T("Café con leche", [{ name: "Café Oma tradicional", per: 5, unit: "g" }, { name: MILK, per: 150, unit: "ml" }], ["Prepara el café con agua caliente.", "Agrega la leche caliente (si es en polvo, disuelve 2 cucharadas en agua tibia)."]),
-    T("Yogur griego con fruta", [{ name: "Yogur griego", per: 120, unit: "g" }, { name: FR, per: 150, unit: "g" }], ["Pica la fruta en cubos y ponla sobre el yogur."]),
-    T("Kéfir con banano", [{ name: "Kéfir", per: 200, unit: "ml" }, { name: "Banano criollo (por kg)", per: 100, unit: "g" }], ["Licúa el kéfir con el banano 30 segundos, o sírvelos por separado."]),
-    T("Tostada de pan artesano con queso crema", [{ name: "Pan Bimbo artesano", per: 1, unit: "u" }, { name: "Queso crema", per: 30, unit: "g" }], ["Tuesta el pan y úntalo con el queso crema."]),
-    T("Arándanos con yogur y avena", [{ name: "Arándanos", per: 60, unit: "g" }, { name: "Yogur griego", per: 120, unit: "g" }, { name: ["Avena Alquería Cubana 180 g", "Avena"], per: 20, unit: "g" }], ["Mezcla el yogur con la avena cruda y deja reposar 3 minutos.", "Agrega los arándanos encima."]),
-    T("Naranja con yogur griego", [{ name: "Naranja Valencia (malla)", per: 1, unit: "u" }, { name: "Yogur griego", per: 120, unit: "g" }], ["Pela la naranja, sepárala en gajos y sírvela con el yogur."]),
-    T("Plátano dorado con queso crema", [{ name: "Plátano (paquete x3)", per: 0.5, unit: "u" }, { name: "Queso crema", per: 30, unit: "g" }], ["Pela el plátano, córtalo en rodajas y dóralo en sartén con una gota de aceite 3 minutos por lado.", "Sirve con el queso crema."]),
-    T("Galletas Oreo con leche (antojo)", [{ name: "Galletas Oreo lonchera", per: 30, unit: "g" }, { name: MILK, per: 200, unit: "ml" }], ["Sirve 2 a 3 galletas con la leche. Es un antojo fuera de la fórmula del plan: porción pequeña."], true),
-    T("Ponqué con café (antojo)", [{ name: "Ponqué Comapan familiar", per: 1, unit: "tajada", lab: true }, { name: "Café Oma tradicional", per: 5, unit: "g" }], ["Corta una tajada delgada por persona y acompaña con café. Es un antojo fuera de la fórmula del plan."], true),
-    T("Pingüino con leche (antojo)", [{ name: "Pingüino Marinela Minix x12", per: 1, unit: "mini", lab: true }, { name: MILK, per: 200, unit: "ml" }], ["Sirve 1 mini por persona con la leche. Es un antojo fuera de la fórmula del plan."], true),
-  ];
-  const ok = all.filter((t) => t.defs.every((d) => resolve(Array.isArray(d.name) ? d.name.find((x) => resolve(x).state === "comprado") || d.name[0] : d.name).state === "comprado"));
-  const weekend = dayIdx >= 5;
-  const pool = ok.filter((t) => !!t.treat === weekend && !used.has(t.title));
-  const pool2 = pool.length ? pool : ok.filter((t) => !!t.treat === weekend);
-  if (!pool2.length) return null;
-  const t = pool2[weekend ? ((week - 1) * 2 + (dayIdx - 5)) % pool2.length : (dayIdx === 0 ? 0 : (dayIdx + week) % pool2.length)] || pool2[0];
-  used.add(t.title);
-  const defs = t.defs.map((d) => ({ ...d, name: Array.isArray(d.name) ? d.name.find((x) => resolve(x).state === "comprado") || d.name[0] : d.name }));
-  const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: defs.map((d) => (d.lab ? `${d.per} ${d.unit} de ${resolve(d.name).name}` : `${nice(d.per * factor(p, cfg), d.unit)} ${d.unit === "u" ? "u" : d.unit} de ${resolve(d.name).name}`)).join(" · ") }));
-  const items = defs.map((d) => { const r = resolve(d.name); return d.lab ? { name: r.name, qty: d.per * cfg.people.length, unit: d.unit, state: r.state, label: `${d.per * cfg.people.length} ${d.unit}${d.per * cfg.people.length > 1 && d.unit === "tajada" ? "s" : ""}` } : { name: r.name, qty: nice(d.per * eq, d.unit), unit: d.unit, state: r.state }; });
-  return { key: "onces", name: "Onces", title: t.title, portions, items, steps: t.steps };
-}
-
-/**
- * Pick a breakfast whose ingredients you bought, avoiding those already used this week; rotate otherwise.
- * @param {object[]} opts Options from breakfasts().
- * @param {number} seed Rotation seed (week and day).
- * @param {Set<string>} [used] Titles already used this week (updated).
- * @returns {object} Chosen option.
- */
-function pickBreakfast(opts, seed, used = new Set()) {
-  const fresh = opts.filter((o) => !used.has(o.title));
-  const pool = fresh.length ? fresh : opts;
-  const o = pool[seed % pool.length];
-  used.add(o.title);
-  return o;
-}
-
-/**
- * Build the whole recipe book page for one day.
- * @param {{plan:object,cfg:object,week:number,dayIdx:number,planWeek:number,pick:object|null,resolve:Function,daysOn:boolean}} a Inputs; `resolve(name)` returns {name,state}.
- * @returns {{day:string,title:string,meals:object[],note:string}} Day page.
+ * Build the whole recipe book page for one day: three meals (the plan says 3 meals a day, no snacks), each one a plate of the day's combination.
+ * @param {{plan:object,cfg:object,week:number,dayIdx:number,planWeek:number,pick:object|null,resolve:Function,daysOn:boolean,dayObj?:object}} a Inputs; `resolve(name)` returns {name,state}.
+ * @returns {{day:string,title:string,meals:object[],note:string,check:object|null}} Day page.
  */
 export function buildDay(a) {
-  const page = buildDayCore(a);
-  page.check = a.dayObj ? a.dayObj.check || null : null;
-  if (page.meals.length) { const sn = snackOf(a.cfg, a.resolve, a.week, a.dayIdx, a.usedSn || new Set()); if (sn) page.meals.push(sn); }
-  return page;
-}
-
-/**
- * Breakfast, lunch and dinner of one day (snacks are added by buildDay).
- * @param {object} a Same inputs as buildDay.
- * @returns {{day:string,title:string,meals:object[],note:string}} Day page without snacks.
- */
-function buildDayCore(a) {
   const { plan, cfg, week, dayIdx, resolve } = a;
   const wk = plan.weeks[(a.planWeek || week) - 1];
   const day0 = a.dayObj || wk.days[dayIdx];
   const kid = cfg.people.some((p) => p.child);
   const note = kid ? "Porción del niño calculada con el factor de tu plan: confírmala con su pediatra." : "";
-  if (a.daysOn === false) return { day: day0.day, title: "Día sin cocina en casa", meals: [], note };
+  const check = a.dayObj ? a.dayObj.check || null : null;
+  if (a.daysOn === false) return { day: day0.day, title: "Día sin cocina en casa", meals: [], note, check };
   const has = (n) => resolve(n).state === "comprado";
   const day = { ...day0, veg: (day0.veg || []).filter(has), fats: (day0.fats || []).filter((f) => has(f.name)) };
   const pick = a.pick && a.pick.ingredients.every((i) => has(i.name)) ? a.pick : null;
-  const none = (key, name, why) => ({ key, name, title: "Sin ingredientes comprados", portions: [], items: [], steps: [why] });
-  const veg0 = day.veg.find((v) => !GREENS.test(v) || /espinaca/i.test(v)) || day.veg[0];
-  const opts = breakfasts(cfg, resolve, veg0 && /espinaca|kale|acelga|champi|calabac|brócoli|brocoli|pimentón|pimenton|tomate/i.test(veg0) ? veg0 : "Espinaca").filter((o) => o.items.every((i) => i.state === "comprado"));
-  const bf = opts.length ? pickBreakfast(opts, (week - 1) * 3 + dayIdx * 2, a.usedBf) : null;
-  const meals = [bf ? { key: "desayuno", name: "Desayuno", title: bf.title, portions: bf.portions, items: bf.items, steps: bf.steps, plate: bf.plate } : none("desayuno", "Desayuno", "Con lo que has comprado no se completa ningún desayuno de la app (huevo, yogur o queso con verdura o fruta).")];
+  const SLOTS = [["desayuno", "Desayuno", "primera comida, entre 7 y 9 am"], ["almuerzo", "Almuerzo", ""], ["cena", "Cena", "última comida, antes de las 7 pm"]];
+  const none = (why) => SLOTS.map(([key, name, time]) => ({ key, name, time, title: "Sin ingredientes comprados", portions: [], items: [], steps: [why] }));
   if (day.free) {
-    const guide = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `~${Math.round(proteinPerMeal(p, cfg))} g de proteína + verduras en media porción del plato + una grasa saludable` }));
-    for (const [key, name] of [["almuerzo", "Almuerzo"], ["cena", "Cena"]]) meals.push({ key, name, title: "Plato libre", portions: guide, items: [], steps: ["Día libre: arma tu plato con la fórmula del plan (proteína + verduras + grasa).", "Usa lo que tengas comprado y mantén la proteína de la tabla."] });
-    return { day: day.day, title: day.title || "Plato libre", meals, note };
-  }
-  if (pick) {
-    const k = (adultEq(cfg) * cfg.comboMeals) / pick.servings;
-    const items = pick.ingredients.map((i) => { const r = resolve(i.name); return { name: r.name, qty: nice(i.qty * k, i.unit), unit: i.unit, state: r.state }; });
-    const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `${factor(p, cfg) === 1 ? "1 porción" : `${factor(p, cfg)} porción`} de la receta (la receta rinde ${pick.servings})` }));
-    const steps = recipeSteps(pick, resolve);
-    const plateR = plateOf((cfg.people.find((x) => !x.child) || cfg.people[0]).name, [{ k: "veg", frac: 0.5, label: "Verduras o ensalada que acompañen" }, { k: "prot", frac: 0.25, label: `1 porción de ${pick.title}` }, { k: "fat", frac: 0.25, label: "" }]);
-    meals.push({ key: "almuerzo", name: "Almuerzo", title: pick.title, portions, items, plate: plateR, batch: cfg.comboMeals, steps: [...steps, "Reserva la mitad en recipientes para la cena."] });
-    meals.push({ key: "cena", name: "Cena", title: pick.title + " (porción reservada)", portions, items: [], plate: plateR, steps: ["Calienta la porción reservada 2 a 3 minutos en sartén o microondas, con un chorrito de agua.", "Acompaña con una porción de verduras frescas o ensalada."] });
-    return { day: day.day, title: pick.title, meals, note };
+    const guide = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `~${Math.round(proteinPerMeal(p, cfg))} g de proteína + la mitad del plato de verduras + una grasa saludable` }));
+    return { day: day.day, title: day.title || "Plato libre", meals: SLOTS.map(([key, name, time]) => ({ key, name, time, title: "Plato libre", portions: guide, items: [], steps: ["Día libre: arma tu plato con la fórmula del plan (proteína + la mitad de verduras + grasa).", "Usa lo que tengas comprado y mantén la proteína de la tabla."] })), note, check };
   }
   const pr = plan.proteins[day.protein];
-  if (pr && !has(pr.name)) {
-    const why = `Falta la proteína de este día (${pr.name}) en tus compras.`;
-    meals.push(none("almuerzo", "Almuerzo", why), none("cena", "Cena", why));
-    return { day: day.day, title: day.title, meals, note };
-  }
+  if (pr && !has(pr.name)) return { day: day.day, title: day.title, meals: none(`Falta la proteína de este día (${pr.name}) en tus compras.`), note, check };
   const parts = plateParts(day, plan, cfg, resolve);
   const steps = plateSteps(day, plan, resolve);
-  meals.push({ key: "almuerzo", name: "Almuerzo", title: day.title, portions: parts.portions, items: parts.items.map((i) => ({ ...i, qty: nice(i.qty * cfg.comboMeals, i.unit) })), plate: parts.plate, batch: cfg.comboMeals, steps: [...steps, "Separa la porción de la cena en recipientes y guárdala en la nevera."] });
-  meals.push({ key: "cena", name: "Cena", title: day.title + " (porción reservada)", portions: parts.portions, items: [], plate: parts.plate, steps: ["Calienta la proteína 2 a 3 minutos en sartén o 1 a 2 minutos en el microondas, sin pasarla de punto.", "Sirve con las verduras recién lavadas o salteadas rápido y la grasa del plan."] });
-  return { day: day.day, title: day.title, meals, note };
+  const meals = SLOTS.map(([key, name, time]) => ({ key, name, time, title: day.title, portions: parts.portions, items: parts.items, plate: parts.plate, steps }));
+  if (pick) {
+    const k = adultEq(cfg) / pick.servings;
+    const items = pick.ingredients.map((i) => { const r = resolve(i.name); return { name: r.name, qty: nice(i.qty * k, i.unit), unit: i.unit, state: r.state }; });
+    const portions = cfg.people.map((p) => ({ who: `${p.name} (${p.kg} kg)`, text: `${factor(p, cfg) === 1 ? "1 porción" : `${factor(p, cfg)} porción`} de la receta (la receta rinde ${pick.servings})` }));
+    const plate = plateOf((cfg.people.find((x) => !x.child) || cfg.people[0]).name, [{ k: "veg", frac: 0.5, label: "Verduras o ensalada que acompañen" }, { k: "prot", frac: 0.25, label: `1 porción de ${pick.title}` }]);
+    meals[1] = { key: "almuerzo", name: "Almuerzo", time: "", title: pick.title, portions, items, plate, steps: recipeSteps(pick, resolve) };
+  }
+  return { day: day.day, title: day.title, meals, note, check };
 }

@@ -2,7 +2,7 @@
 
 export const DEFAULT_CFG = {
   people: [{ name: "Adulto 1", kg: 70, child: false }, { name: "Adulto 2", kg: 70, child: false }],
-  comboMeals: 2, mealsPerDay: 3, protPerKg: 1.5, vegAdultG: 200, childFactor: 0.5, extras: "",
+  comboMeals: 3, mealsPerDay: 3, protPerKg: 1.5, vegAdultG: 200, childFactor: 0.5, extras: "",
 };
 
 /**

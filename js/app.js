@@ -3,12 +3,12 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { buildDay, carbDef, kindOf } from "./recipebook.js";
+import { buildDay, kindOf } from "./recipebook.js";
 import { suggestWeek } from "./suggest.js";
 import { makePdf, makeXlsx, saveBytes } from "./export.js";
 import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.15.1";
+const APP_VERSION = "1.16.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -929,7 +929,7 @@ class App {
    * @returns {(name:string)=>{name:string,state:string}} Resolver for the recipe book.
    */
   cookResolver(month) {
-    const bought = new Set(this.purchases.filter((p) => !p.quote && p.month === month).flatMap((p) => [p.productId, p.forProductId].filter(Boolean)));
+    const bought = new Set(this.purchases.filter((p) => !p.quote && p.month === month && !this.outOfPlan(this.pmap.get(p.productId)?.name)).flatMap((p) => [p.productId, p.forProductId].filter(Boolean)));
     const listed = new Map();
     for (const i of this.items.filter((x) => x.month === month)) listed.set(i.substituteOf || i.productId, i.productId);
     const words = (t) => fold(t).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["del", "las", "los", "por"].includes(w)).map((w) => (w.length > 4 ? w.replace(/(es|s)$/, "") : w));
@@ -945,18 +945,30 @@ class App {
       if (!p) return { name, state: "falta" };
       if (bought.has(p.id)) return { name: p.name, state: "comprado" };
       const subs = (p.subs || []).filter((id) => bought.has(id));
-      const sub = subs.find((id) => kindOf(this.pmap.get(id)?.name) === kindOf(p.name)) || subs[0];
+      const sub = subs.find((id) => kindOf(this.pmap.get(id)?.name) === kindOf(p.name)) || (p.category === "Proteínas" ? null : subs[0]);
       if (sub) return { name: this.pmap.get(sub).name, state: "comprado" };
       const eq = equiv(p);
-      if (eq) return { name: eq.name, state: "comprado" };
+      if (!sub && eq) return { name: eq.name, state: "comprado" };
       const used = this.pmap.get(listed.get(p.id)) || p;
-      if (bought.has(used.id)) return { name: used.name, state: "comprado" };
+      if (bought.has(used.id) && (p.category !== "Proteínas" || used.id === p.id)) return { name: used.name, state: "comprado" };
       return { name: used.name, state: listed.has(p.id) ? "en lista" : "falta" };
     };
     resolve.direct = (name) => { const p = find(name); return !!p && (bought.has(p.id) || !!equiv(p) || (p.subs || []).some((id) => bought.has(id) && kindOf(this.pmap.get(id)?.name) === kindOf(p.name))); };
-    resolve.alts = (name) => { const p = find(name); if (!p) return []; return [p.id, ...(p.subs || []), equiv(p)?.id].filter((id) => id && bought.has(id)).map((id) => this.pmap.get(id)?.name).filter(Boolean); };
+    resolve.alts = (name) => { const p = find(name); if (!p) return []; return [p.id, ...(p.subs || []), equiv(p)?.id].filter((id) => id && bought.has(id) && (p.category !== "Proteínas" || this.pmap.get(id)?.category === "Proteínas")).map((id) => this.pmap.get(id)?.name).filter(Boolean); };
     resolve.boughtOf = (cat) => this.products.filter((p) => p.category === cat && bought.has(p.id)).map((p) => p.name);
     return resolve;
+  }
+
+  /**
+   * Tell why a product is outside the nutrition plan (empty when it is allowed).
+   * @param {string} name Product name.
+   * @returns {string} Reason, or an empty string.
+   */
+  outOfPlan(name) {
+    const n = fold(name || "");
+    if (/oreo|ponque|pinguino|pancake|galleta|mogolla|pan bimbo|^pan |leche|crema de leche|queso crema|kefir|avena|jamon|soya/.test(n)) return "El plan no lo incluye: excluye harinas y pan, azúcar, snacks, embutidos, lácteos procesados y aceites de soya.";
+    if (/arroz|quinua|pasta|arveja|platano/.test(n)) return "No está en la fórmula del plan (mitad verduras, proteína y grasa).";
+    return "";
   }
 
   /**
@@ -988,9 +1000,9 @@ class App {
     const plainName = (n) => n.replace(/\s*\(.*\)/, "");
     const vegs = [...new Set(resolve.boughtOf("Verduras").filter((n) => !/cebolla|ajo|tomate$|papa/i.test(n)).map(plainName))];
     const fats = [...new Set(resolve.boughtOf("Grasas y semillas"))];
-    const carbs = [...new Set([...resolve.boughtOf("Granos y cereales"), ...resolve.boughtOf("Frutas"), ...resolve.boughtOf("Tubérculos")].filter((n) => carbDef(n)))];
+    const carbs = [];
     const named = (re) => resolve.boughtOf("Condimentos").concat(resolve.boughtOf("Lácteos y huevos")).find((n) => re.test(n)) || null;
-    const crema = resolve.boughtOf("Lácteos y huevos").filter((n) => /crema de leche/i.test(n));
+    const crema = [];
     const ctxBase = { has: (n) => resolve(n).state === "comprado", direct: resolve.direct, alts: resolve.alts, vegs, fats, carbs, crema, protAll: resolve.boughtOf("Proteínas"), vinagre: named(/balsámico/i), ajoPolvo: named(/ajo en polvo/i) };
     for (let w = 1; w <= 4; w++) {
       if (menu.away[w - 1]) continue;
@@ -999,8 +1011,7 @@ class App {
       for (let i = 0; i < 7; i++) { const r = rmap.get((menu.picks[w] || {})[i]); if (r && r.ingredients.every((x) => resolve(x.name).state === "comprado")) picks[i] = r; }
       const sg = suggestWeek({ plan, week: w, planWeek, daysOn: menu.days, picks, ctx: ctxBase });
       const plan2 = { ...plan, proteins: { ...plan.proteins, ...sg.proteins } };
-      const usedBf = new Set(), usedSn = new Set();
-      for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i], usedBf, usedSn }) });
+            for (let i = 0; i < 7; i++) out.push({ week: w, idx: i, page: buildDay({ plan: plan2, cfg, week: w, dayIdx: i, planWeek, pick: picks[i] || null, resolve, daysOn: menu.days[i] !== false, dayObj: sg.days[i] }) });
     }
     return out;
   }
@@ -1023,13 +1034,13 @@ class App {
     const cur = pages.find((p) => p.week === this.cookWeek && p.idx === this.cookDay) || pages.find((p) => p.week === this.cookWeek);
     const chip = (st) => `<span class="chip ${st === "comprado" ? "ok" : ""}">${st === "comprado" ? "✓ comprado" : st === "en lista" ? "pendiente" : "no está en la lista"}</span>`;
     const meals = cur.page.meals.map((m) => `
-      <h3>${esc(m.name)} · ${esc(m.title)}</h3>
+      <h3>${esc(m.name)}${m.time ? ` (${esc(m.time)})` : ""} · ${esc(m.title)}</h3>
       ${m.portions.map((x) => `<div class="sub">${esc(x.who)}: ${esc(x.text)}</div>`).join("")}
-      ${m.items.length ? `<p class="sub">Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:</p>${m.items.map((i) => `<div class="row"><div class="grow">${esc(i.name)}${chip(i.state)}</div><div class="price">${esc(i.label || fmtQty(Number(i.qty), i.unit))}</div></div>`).join("")}` : ""}
+      ${m.items.length ? `<p class="sub">Ingredientes:</p>${m.items.map((i) => `<div class="row"><div class="grow">${esc(i.name)}${chip(i.state)}</div><div class="price">${esc(i.label || fmtQty(Number(i.qty), i.unit))}</div></div>`).join("")}` : ""}
       <ol class="steps">${m.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>`).join("");
     this.root.innerHTML = `
       <div class="btns"><button id="cook-back">← Planificar</button></div>
-      <p class="sub">Mes ${esc(this.monthLabel(month))}. Solo incluye lo que ya compraste este mes: si falta la proteína o un ingrediente, el plato no se muestra. Desayuno propuesto por la app (tu plan no lo trae). Los pasos son una guía general.</p>
+      <p class="sub">Mes ${esc(this.monthLabel(month))}. Según tu plan: 3 comidas al día, sin snacks (primera comida entre 7 y 9 am, última antes de las 7 pm). Cada comida lleva la combinación del día con la proteína del día ÷ 3. Solo usa lo comprado este mes; los pasos son una guía general.</p>
       <div class="seg small" id="ck-weeks">${weeks.map((w) => `<button class="${w === this.cookWeek ? "on" : ""}" data-w="${w}">Sem ${w}</button>`).join("")}</div>
       <div class="seg small" id="ck-days">${DAYS.map((d, i) => `<button class="${i === cur.idx ? "on" : ""}" data-d="${i}">${d}</button>`).join("")}</div>
       <h2>${esc(cur.page.day)} · ${esc(cur.page.title)}</h2>
@@ -1073,10 +1084,13 @@ class App {
       const p = this.pmap.get(id);
       if (!p) continue;
       if (/bolsa|esponja|fibra|paquete de|^ox/i.test(p.name) || p.category === "Suplementos") { rows.push([p.name, "0", "No es un alimento de cocina o no se identifica (revisa qué es)."]); continue; }
+      const why = this.outOfPlan(p.name);
+      if (why) { rows.push([p.name, "0", why]); continue; }
       const re = alias[fold(p.name)];
       const hits = text.filter((x) => (re ? re.test(x.t) : x.t.includes(fold(p.name))));
       const first = hits[0];
-      rows.push([p.name, String(hits.length), first ? `Primera vez: semana ${first.d.week}, ${first.d.page.day}` : "No entró en el menú (sin cupo)."]);
+      const lost = /caf[eé]/i.test(p.name) ? "Se toma como bebida: negro, sin azúcar ni leche (lo permite el plan)." : p.category === "Frutas" ? "No está en las combinaciones del plan, y el plan no permite picar entre comidas." : "No entró en el menú.";
+      rows.push([p.name, String(hits.length), first ? `Primera vez: semana ${first.d.week}, ${first.d.page.day}` : lost]);
     }
     return rows.sort((a, b) => Number(a[1]) - Number(b[1]) || a[0].localeCompare(b[0], "es"));
   }
@@ -1097,11 +1111,11 @@ class App {
       weeks.forEach((w) => {
         blocks.push({ t: "h1", text: `Semana ${w}: menú de la semana` });
         const cell = (m) => (m ? m.title.replace(" (porción reservada)", " (reserva)") : "-");
-        const star = (d, k) => (k === "almuerzo" && d.page.check && !d.page.check.plan ? " *" : "");
-        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena", "Onces"], widths: [44, 110, 110, 110, 100], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena", "onces"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) + star(d, k) : "Fuera de casa"))]) });
+        const star = (d, k) => (d.page.check && !d.page.check.plan ? " *" : "");
+        blocks.push({ t: "grid", head: ["Día", "Desayuno", "Almuerzo", "Cena"], widths: [52, 150, 150, 150], rows: list.filter((d) => d.week === w).map((d) => [d.page.day, ...["desayuno", "almuerzo", "cena"].map((k) => (d.page.meals.length ? cell(d.page.meals.find((m) => m.key === k)) + star(d, k) : "Fuera de casa"))]) });
         blocks.push({ t: "gap" });
       });
-      blocks.push({ t: "note", text: "Solo incluye ingredientes ya comprados. La cena es la porción reservada del almuerzo. * = receta sugerida porque faltaban ingredientes del plato de tu plan." });
+      blocks.push({ t: "note", text: "Plan: 3 comidas al día, sin snacks; primera comida entre 7 y 9 am y última antes de las 7 pm. Solo incluye ingredientes ya comprados. * = receta sugerida porque faltaban ingredientes del plato de tu plan." });
       blocks.push({ t: "h1", text: "Validación contra tu plan" }, { t: "grid", head: ["Día", "Plato del plan", "Resultado", "Faltante"], widths: [60, 170, 80, 190], rows: this.planCheck(list) });
       list.forEach((d) => {
         blocks.push({ t: "break" });
@@ -1109,10 +1123,10 @@ class App {
         if (d.page.check) blocks.push({ t: "note", text: d.page.check.plan ? `Sigue tu plan: ${d.page.check.planTitle}.` : `Receta sugerida. Tu plan pedía: ${d.page.check.planTitle}. Faltó: ${d.page.check.missing.join(", ") || "ingredientes"}.` });
         if (!d.page.meals.length) blocks.push({ t: "p", text: "Día sin cocina en casa." });
         for (const m of d.page.meals) {
-          blocks.push({ t: "h2", text: `${m.name}: ${m.title}` });
+          blocks.push({ t: "h2", text: `${m.name}${m.time ? ` (${m.time})` : ""}: ${m.title}` });
           if (m.plate) blocks.push({ t: "plate", parts: m.plate.parts, who: m.plate.who });
           m.portions.forEach((x) => blocks.push({ t: "p", text: `${x.who}: ${x.text}` }));
-          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes${m.batch > 1 ? ` (para ${m.batch} comidas)` : ""}:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${i.label || fmtQty(Number(i.qty), i.unit)}` })); }
+          if (m.items.length) { blocks.push({ t: "p", text: `Ingredientes:` }); m.items.forEach((i) => blocks.push({ t: "li", text: `${i.name}: ${i.label || fmtQty(Number(i.qty), i.unit)}` })); }
           m.steps.forEach((t, k) => blocks.push({ t: "li", n: k + 1, text: t }));
           blocks.push({ t: "gap" });
         }
