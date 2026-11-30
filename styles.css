@@ -63,3 +63,4 @@ textarea{width:100%;font:inherit;padding:10px;border:1px solid var(--line);borde
 h3 small{text-transform:none;letter-spacing:0;font-weight:400}
 .qty-row{display:flex;gap:8px}.qty-row select{width:90px}
 .row.picked{border-color:var(--green);background:#f0faf3}#n-ex-list{max-height:180px;overflow:auto}
+[hidden]{display:none!important}

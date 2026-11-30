@@ -3,9 +3,9 @@ import { Db } from "./db.js";
 import { Scanner, lookupBarcode } from "./scanner.js";
 import { pushBackup, pullBackup, exportFile } from "./backup.js";
 import { DEFAULT_CFG, RECIPE_SLOTS, planWeek } from "./planner.js";
-import { esc, fold, parseDec, parseMoney, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
+import { esc, fold, parseDec, parseMoney, parseQty, slug, fmtQty, fmtMoney, unitPrice, unitLabel, distance, today, pctChange, deltaBadge, getPosition } from "./util.js";
 
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 const CONFLICT_RE = /jam[oó]n|roast beef|\bpan\b|granola|tocino|salchicha|embutido/i;
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const CATEGORIES = ["Proteínas", "Lácteos y huevos", "Verduras", "Frutas", "Tubérculos", "Granos y cereales", "Grasas y semillas", "Condimentos", "Suplementos", "Otros"];
@@ -419,27 +419,119 @@ class App {
   }
 
   /**
-   * HTML of the quantity input with a unit selector (kg/g, L/ml, u).
+   * HTML of the quantity inputs: amount of each unit, unit selector and how many units.
    * @param {object} p Product.
    * @param {number|string} baseQty Quantity in base unit (g, ml, u) or "".
+   * @param {number} [count] How many units/packs were bought.
    * @returns {string} HTML.
    */
-  qtyField(p, baseQty) {
+  qtyField(p, baseQty, count = 1) {
     const big = p.unit === "g" ? ["kg", "g"] : p.unit === "ml" ? ["L", "ml"] : null;
-    if (!big) return `<label>Cantidad comprada (unidades)<input id="b-qty" type="text" inputmode="decimal" value="${baseQty || ""}"><input id="b-unit" type="hidden" value="1"></label>`;
-    const useBig = true;
-    const shown = baseQty === "" ? "" : useBig ? baseQty / 1000 : baseQty;
-    return `<label>Cantidad comprada<div class="qty-row"><input id="b-qty" type="text" inputmode="decimal" placeholder="ej. 0,7" value="${String(shown).replace(".", ",")}">
-      <select id="b-unit"><option value="1000" ${useBig ? "selected" : ""}>${big[0]}</option><option value="1" ${useBig ? "" : "selected"}>${big[1]}</option></select></div></label>`;
+    if (!big) return `<label>Cantidad comprada (unidades)<input id="b-qty" type="text" inputmode="decimal" value="${baseQty || ""}"><input id="b-unit" type="hidden" value="1"><input id="b-count" type="hidden" value="1"></label>`;
+    const shown = baseQty === "" ? "" : baseQty / 1000;
+    return `<label>Cantidad de cada unidad <small class="sub">(puedes sumar: 1,2+1,3)</small><div class="qty-row"><input id="b-qty" type="text" inputmode="decimal" placeholder="ej. 0,7" value="${String(shown).replace(".", ",")}">
+      <select id="b-unit"><option value="1000" selected>${big[0]}</option><option value="1">${big[1]}</option></select></div></label>
+      <label>¿Cuántas unidades o paquetes?<input id="b-count" type="text" inputmode="numeric" value="${count}"></label>`;
   }
 
   /**
-   * Read the quantity field in base units (g, ml, u).
+   * Number of units/packs typed in the quantity form.
    * @param {Element} root Sheet element.
-   * @returns {number} Quantity in base unit.
+   * @returns {number} Whole number, at least 1.
+   */
+  readCount(root) {
+    const el = root.querySelector("#b-count");
+    return Math.max(1, Math.round(parseDec(el ? el.value : 1)) || 1);
+  }
+
+  /**
+   * Read the total quantity in base units (g, ml, u): amount of each x units.
+   * @param {Element} root Sheet element.
+   * @returns {number} Total quantity in base unit.
    */
   readQty(root) {
-    return parseDec(root.querySelector("#b-qty").value) * Number(root.querySelector("#b-unit").value);
+    return parseQty(root.querySelector("#b-qty").value) * Number(root.querySelector("#b-unit").value) * this.readCount(root);
+  }
+
+  /**
+   * HTML of the price inputs: list price, discount (% or $) and total paid.
+   * @param {string} k Id prefix ("b" or "n").
+   * @param {object} [v] Prefill {list, discount, total}.
+   * @returns {string} HTML.
+   */
+  moneyFields(k, v = {}) {
+    return `<label>Precio sin descuento (opcional)<input id="${k}-list" type="text" inputmode="numeric" placeholder="ej. 35400" value="${v.list || ""}"></label>
+      <label>Descuento (opcional)<div class="qty-row"><input id="${k}-disc" type="text" inputmode="decimal" placeholder="ej. 20" value="${v.discount || ""}"><select id="${k}-dtype"><option value="pct">%</option><option value="amt" ${v.discount ? "selected" : ""}>$</option></select></div></label>
+      <label>Total pagado (COP)<input id="${k}-total" type="text" inputmode="numeric" placeholder="ej. 28500" value="${v.total || ""}"></label>`;
+  }
+
+  /**
+   * Link list price, discount and total so the total (or the discount) fills itself.
+   * @param {Element} root Sheet element.
+   * @param {string} k Id prefix.
+   * @param {Function} onChange Called after any change.
+   * @returns {void}
+   */
+  wireMoney(root, k, onChange) {
+    const g = (x) => root.querySelector(`#${k}-${x}`);
+    const fromDiscount = () => {
+      const L = parseMoney(g("list").value), d = parseDec(g("disc").value);
+      const amt = g("dtype").value === "pct" ? (L * d) / 100 : d;
+      if (L > 0 && amt > 0) g("total").value = String(Math.round(L - amt));
+      onChange();
+    };
+    ["list", "disc"].forEach((x) => (g(x).oninput = fromDiscount));
+    g("dtype").onchange = fromDiscount;
+    g("total").oninput = () => {
+      const L = parseMoney(g("list").value), t = parseMoney(g("total").value);
+      if (L > 0 && t > 0 && t <= L) { g("dtype").value = "amt"; g("disc").value = String(Math.round(L - t)); }
+      onChange();
+    };
+  }
+
+  /**
+   * Read total paid and the discount implied by the list price.
+   * @param {Element} root Sheet element.
+   * @param {string} k Id prefix.
+   * @returns {{total:number,list:number|null,discount:number}} Money values.
+   */
+  readMoney(root, k) {
+    const total = parseMoney(root.querySelector(`#${k}-total`).value), list = parseMoney(root.querySelector(`#${k}-list`).value);
+    return list > total && total > 0 ? { total, list, discount: list - total } : { total, list: null, discount: 0 };
+  }
+
+  /**
+   * Purchase fields for discount and unit count (only when they apply).
+   * @param {{list:number|null,discount:number}} m Money from readMoney.
+   * @param {number} count Units bought.
+   * @returns {object} Fields to spread into the purchase.
+   */
+  extras(m, count) {
+    return { ...(m.discount > 0 ? { listTotal: m.list, discount: m.discount } : {}), ...(count > 1 ? { count } : {}) };
+  }
+
+  /**
+   * Text for a purchase line: "2 × 1,2 kg = 2,4 kg por $65.000 (−20%)".
+   * @param {object} x Purchase.
+   * @returns {string} Plain text.
+   */
+  purchaseText(x) {
+    const each = x.count > 1 ? `${x.count} × ${fmtQty(x.qty / x.count, x.unit)} = ` : "";
+    const off = x.discount ? ` · desc. ${+((x.discount / x.listTotal) * 100).toFixed(1)}% (ahorro ${fmtMoney(x.discount)})` : "";
+    return `${each}${fmtQty(x.qty, x.unit)} por ${fmtMoney(x.total)}${off}`;
+  }
+
+  /**
+   * Summary line shown while typing (total, unit price, discount).
+   * @param {object} p Product (for unit).
+   * @param {number} q Total quantity in base unit.
+   * @param {{total:number,list:number|null,discount:number}} m Money.
+   * @returns {string} HTML.
+   */
+  calcLine(p, q, m) {
+    if (!q || !m.total) return "";
+    const off = m.discount ? ` · descuento ${+((m.discount / m.list) * 100).toFixed(1)}% (ahorras ${fmtMoney(m.discount)})` : "";
+    return `Pagas <b>${fmtMoney(m.total)}</b> por ${esc(fmtQty(q, p.unit))} = <b>${fmtMoney(unitPrice(m.total, q, p.unit))}/${unitLabel(p.unit)}</b>${off}`;
   }
 
   /**
@@ -452,26 +544,27 @@ class App {
     const stores = this.stores.map((st) => `<option value="${st.id}" ${st.id === pu.storeId ? "selected" : ""}>${esc(st.name)}</option>`).join("");
     const s = this.openSheet(`
       <h2>Editar compra · ${esc(p.name)}</h2>
-      ${this.qtyField(p, pu.qty)}
-      <label>Total pagado (COP)<input id="b-total" type="text" inputmode="numeric" value="${pu.total}"></label>
+      ${this.qtyField(p, pu.qty / (pu.count || 1), pu.count || 1)}
+      ${this.moneyFields("b", { list: pu.listTotal, discount: pu.discount, total: pu.total })}
       <div id="b-calc" class="calc"></div>
       <label>Tienda<select id="b-store"><option value="">— sin tienda —</option>${stores}</select></label>
       <label>Fecha<input id="b-date" type="date" value="${pu.date}"></label>
       <div class="btns"><button class="primary" id="b-save">Guardar cambios</button><button class="ghost" id="b-del">Borrar compra</button></div>`);
     const $ = (id) => s.querySelector(id);
     const calc = () => {
-      const q = this.readQty(s), t = parseMoney($("#b-total").value);
-      $("#b-calc").innerHTML = q && t ? `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, p.unit))} = <b>${fmtMoney(unitPrice(t, q, p.unit))}/${unitLabel(p.unit)}</b>` : "";
+      $("#b-calc").innerHTML = this.calcLine(p, this.readQty(s), this.readMoney(s, "b"));
     };
-    ["#b-qty", "#b-total"].forEach((id) => ($(id).oninput = calc));
+    this.wireMoney(s, "b", calc);
+    ["#b-qty", "#b-count"].forEach((id) => ($(id).oninput = calc));
     $("#b-unit").onchange = calc;
     calc();
     $("#b-del").onclick = async () => { await this.db.del("purchases", pu.id); await this.refresh(); this.closeSheet(); this.render(); };
     $("#b-save").onclick = async () => {
-      const qty = this.readQty(s), total = parseMoney($("#b-total").value);
+      const qty = this.readQty(s), m = this.readMoney(s, "b"), total = m.total;
       if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y total");
       const date = $("#b-date").value || pu.date;
-      await this.db.put("purchases", { ...pu, qty, total, unitPrice: unitPrice(total, qty, p.unit), date, storeId: $("#b-store").value ? Number($("#b-store").value) : null });
+      const { listTotal, discount, count, ...rest } = pu;
+      await this.db.put("purchases", { ...rest, ...this.extras(m, this.readCount(s)), qty, total, unitPrice: unitPrice(total, qty, p.unit), date, storeId: $("#b-store").value ? Number($("#b-store").value) : null });
       await this.refresh();
       this.closeSheet();
       this.render();
@@ -498,7 +591,7 @@ class App {
       <p class="sub">${last ? `Última vez: ${fmtMoney(last.unitPrice)}/${unitLabel(last.unit)} · ${esc(this.storeName(last.storeId))} · ${last.date}` : "Primera compra registrada"}</p>
       ${(() => { const a = this.cheaperAlt(p); return a ? `<p class="tip">💸 ${esc(a.p.name)} está a ${fmtMoney(a.price)}/${unitLabel(a.p.unit)} (${Math.abs(a.pct).toFixed(0)}% menos que ${esc(p.name)}).</p>` : ""; })()}
       ${this.qtyField(p, qty0)}
-      <label>Total pagado (COP)<input id="b-total" type="text" inputmode="numeric" placeholder="ej. 26020"></label>
+      ${this.moneyFields("b")}
       <div id="b-calc" class="calc"></div>
       <label>Tienda<select id="b-store"><option value="">— elegir —</option>${stores}<option value="new">＋ Nueva tienda aquí…</option></select></label>
       <input id="b-newstore" placeholder="Nombre de la nueva tienda" hidden>
@@ -507,14 +600,15 @@ class App {
       <div class="btns"><button class="primary" id="b-save">${item.quote ? "Guardar precio" : "Guardar compra"}</button>${item.quote ? "" : `<button id="b-swap">↔ Sustituir</button>`}<button id="b-scan">📷 Código</button>${item.quote ? "" : `<button class="ghost" id="b-remove">Quitar de la lista</button>`}</div>`);
     const $ = (id) => s.querySelector(id);
     const calc = () => {
-      const q = this.readQty(s), t = parseMoney($("#b-total").value);
-      if (!q || !t) { $("#b-calc").innerHTML = ""; return; }
-      const up = unitPrice(t, q, p.unit);
-      $("#b-calc").innerHTML = `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, p.unit))} = <b>${fmtMoney(up)}/${unitLabel(p.unit)}</b> ${last ? deltaBadge(pctChange(up, last.unitPrice)) + " vs. última" : ""}`;
+      const q = this.readQty(s), m = this.readMoney(s, "b");
+      if (!q || !m.total) { $("#b-calc").innerHTML = ""; return; }
+      const up = unitPrice(m.total, q, p.unit);
+      $("#b-calc").innerHTML = this.calcLine(p, q, m) + (last ? " " + deltaBadge(pctChange(up, last.unitPrice)) + " vs. última" : "");
     };
+    this.wireMoney(s, "b", calc);
     $("#b-qty").oninput = calc;
+    $("#b-count").oninput = calc;
     $("#b-unit").onchange = calc;
-    $("#b-total").oninput = calc;
     $("#b-store").onchange = () => ($("#b-newstore").hidden = $("#b-store").value !== "new");
     let pos = null;
     getPosition().then((pp) => {
@@ -534,7 +628,7 @@ class App {
     if (!item.quote) $("#b-swap").onclick = () => this.openSubstitute(real || item);
     if (!item.quote) $("#b-remove").onclick = async () => { for (const it of (siblings || [item])) await this.db.del("items", it.id); await this.refresh(); this.closeSheet(); this.render(); };
     $("#b-save").onclick = async () => {
-      const qty = this.readQty(s), total = parseMoney($("#b-total").value);
+      const qty = this.readQty(s), m = this.readMoney(s, "b"), total = m.total;
       if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y total");
       let storeId = $("#b-store").value ? ($("#b-store").value === "new" ? "new" : Number($("#b-store").value)) : null;
       if (storeId === "new") {
@@ -542,7 +636,7 @@ class App {
         if (!name) return this.toast("Escribe el nombre de la tienda");
         storeId = await this.db.put("stores", { name, lat: pos ? pos.lat : null, lng: pos ? pos.lng : null });
       }
-      await this.db.put("purchases", { productId: p.id, date: $("#b-date").value || today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: item.month, forProductId: item.substituteOf || null, ...(item.quote ? { quote: true } : {}) });
+      await this.db.put("purchases", { productId: p.id, date: $("#b-date").value || today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: item.month, forProductId: item.substituteOf || null, ...this.extras(m, this.readCount(s)), ...(item.quote ? { quote: true } : {}) });
       for (const it of (siblings || [item])) { it.checked = true; await this.db.put("items", it); }
       await this.refresh();
       this.closeSheet();
@@ -990,7 +1084,8 @@ class App {
       <div id="n-ex-box" hidden><label>Producto existente<input id="n-ex-q" type="search" placeholder="Buscar…" autocomplete="off"></label><div id="n-ex-list"></div></div>
       <label id="n-cat-l">Categoría<select id="n-cat">${CATEGORIES.map((c) => `<option>${c}</option>`).join("")}</select></label>
       <label>Cantidad<div class="qty-row"><input id="n-qty" type="text" inputmode="decimal" placeholder="${info && info.quantity ? esc(info.quantity) : "ej. 1"}"><select id="n-unit"></select></div></label>
-      <label>Precio pagado (COP)<input id="n-total" type="text" inputmode="numeric" placeholder="ej. 5400"></label>
+      <label id="n-count-l">¿Cuántas unidades o paquetes?<input id="n-count" type="text" inputmode="numeric" value="1"></label>
+      ${this.moneyFields("n")}
       <div id="n-calc" class="calc"></div>
       <label>Tienda<select id="n-store"><option value="">— elegir —</option>${stores}<option value="new">＋ Nueva tienda aquí…</option></select></label>
       <input id="n-newstore" placeholder="Nombre de la nueva tienda" hidden>
@@ -1009,8 +1104,9 @@ class App {
     };
     const calc = () => {
       const [fam, f] = $("#n-unit").value.split("|");
-      const q = parseDec($("#n-qty").value) * Number(f), t = parseMoney($("#n-total").value);
-      $("#n-calc").innerHTML = q && t ? `Pagas <b>${fmtMoney(t)}</b> por ${esc(fmtQty(q, fam))} = <b>${fmtMoney(unitPrice(t, q, fam))}/${unitLabel(fam)}</b>` : "";
+      $("#n-count-l").hidden = fam === "u";
+      const cnt = fam === "u" ? 1 : Math.max(1, Math.round(parseDec($("#n-count").value)) || 1);
+      $("#n-calc").innerHTML = this.calcLine({ unit: fam }, parseQty($("#n-qty").value) * Number(f) * cnt, this.readMoney(s, "n"));
     };
     const paintList = () => {
       const q = fold($("#n-ex-q").value.trim());
@@ -1029,7 +1125,8 @@ class App {
     };
     s.querySelectorAll("#n-mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.m)));
     $("#n-ex-q").oninput = paintList;
-    ["#n-qty", "#n-total"].forEach((id) => ($(id).oninput = calc));
+    this.wireMoney(s, "n", calc);
+    ["#n-qty", "#n-count"].forEach((id) => ($(id).oninput = calc));
     $("#n-unit").onchange = calc;
     $("#n-store").onchange = () => ($("#n-newstore").hidden = $("#n-store").value !== "new");
     $("#n-cancel").onclick = () => this.closeSheet();
@@ -1043,7 +1140,8 @@ class App {
     setMode("new");
     $("#n-save").onclick = async () => {
       const [fam, f] = $("#n-unit").value.split("|");
-      const qty = parseDec($("#n-qty").value) * Number(f), total = parseMoney($("#n-total").value);
+      const cnt = fam === "u" ? 1 : Math.max(1, Math.round(parseDec($("#n-count").value)) || 1);
+      const qty = parseQty($("#n-qty").value) * Number(f) * cnt, m = this.readMoney(s, "n"), total = m.total;
       if (mode !== "new" && !target) return this.toast("Elige el producto existente");
       if (mode !== "same" && !$("#n-name").value.trim()) return this.toast("Falta el nombre");
       if (!(qty > 0) || !(total > 0)) return this.toast("Pon cantidad y precio");
@@ -1065,7 +1163,7 @@ class App {
       await this.db.put("products", p);
       if (mode === "sub") await this.db.put("products", { ...target, subs: [...new Set([...(target.subs || []), p.id])] });
       const isQuote = $("#n-quote").checked;
-      await this.db.put("purchases", { productId: p.id, date: today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: this.month, forProductId: mode === "sub" ? target.id : null, ...(isQuote ? { quote: true } : {}) });
+      await this.db.put("purchases", { productId: p.id, date: today(), storeId, qty, unit: p.unit, total, unitPrice: unitPrice(total, qty, p.unit), month: this.month, forProductId: mode === "sub" ? target.id : null, ...this.extras(m, cnt), ...(isQuote ? { quote: true } : {}) });
       if (!isQuote && mode !== "new") {
         const it = this.items.find((x) => x.productId === target.id && x.month === this.month && !x.checked);
         if (it) {
@@ -1124,7 +1222,7 @@ class App {
       ${(p.subs || []).map((id) => this.pmap.get(id)).filter((q) => q && this.historyOf(q.id).length).map((q) => { const l = this.historyOf(q.id).slice(-1)[0]; return `<div class="summary">↔ ${esc(q.name)}: <b>${fmtMoney(l.unitPrice)}/${unitLabel(l.unit)}</b> ${q.unit === p.unit ? deltaBadge(pctChange(l.unitPrice, h[h.length - 1].unitPrice)) + " vs " + esc(p.name) : ""}</div>`; }).join("")}
       ${h.slice().reverse().map((x, idx, arr) => {
         const prev = arr[idx + 1];
-        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}${x.quote ? ` <span class="chip">cotización</span>` : ""}</div><div class="sub">${esc(fmtQty(x.qty, x.unit))} por ${fmtMoney(x.total)}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-editp="${x.id}">editar</button> <button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
+        return `<div class="row"><div class="grow"><div class="name">${x.date} · ${esc(this.storeName(x.storeId))}${x.quote ? ` <span class="chip">cotización</span>` : ""}</div><div class="sub">${esc(this.purchaseText(x))}</div></div><div class="price">${fmtMoney(x.unitPrice)}<small>/${lb}</small><br>${prev ? deltaBadge(pctChange(x.unitPrice, prev.unitPrice)) : ""}<br><button class="mini" data-editp="${x.id}">editar</button> <button class="mini" data-delp="${x.id}">borrar</button></div></div>`;
       }).join("")}`;
     document.getElementById("back").onclick = () => { this.priceProduct = null; this.render(); };
     this.root.querySelectorAll("[data-editp]").forEach((b) => (b.onclick = () => this.openEditPurchase(this.purchases.find((x) => x.id === Number(b.dataset.editp)))));

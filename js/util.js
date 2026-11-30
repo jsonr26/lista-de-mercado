@@ -148,3 +148,12 @@ export function parseMoney(v) {
   if (/^\d{1,3}([.,]\d{3})+$/.test(s)) return Number(s.replace(/[.,]/g, ""));
   return parseDec(s);
 }
+
+/**
+ * Parse a quantity that may be a sum ("1,2+1,3" for two pieces weighed apart).
+ * @param {string} v Raw text.
+ * @returns {number} Sum of the parts, or 0 if invalid.
+ */
+export function parseQty(v) {
+  return String(v).split("+").reduce((s, x) => s + parseDec(x), 0);
+}
